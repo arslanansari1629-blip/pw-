@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getBatch, type Lecture } from "../data/batches";
+import { getBatch, type Lecture } from "../data/catalog";
 import { PlayIcon } from "../components/Icons";
 import { Navbar } from "../components/Navbar";
 import { NotFound } from "./NotFound";

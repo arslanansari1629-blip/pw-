@@ -10,18 +10,34 @@ Built with **Vite + React + TypeScript**. Deploys to **Vercel** with zero config
 
 - **Landing / Login** (`/`) — branded marketing panel + "Continue with Google"
   and "Guest Access (Bypass)" card, matching the original copy.
-- **Batches dashboard** (`/batches`) — searchable, filterable grid of batches
-  (JEE / NEET / Foundation / Board).
-- **Batch detail** (`/batch/:id`) — subjects, chapters and lecture lists.
+- **Batches dashboard** (`/batches`) — a **19,000-entry scalable catalog** with
+  free-text search, exam tabs (JEE / NEET / Foundation / Board / SSC / CUET) and
+  pagination (24 per page + jump-to-page).
+- **Batch detail** (`/batch/:id`) — subjects, chapters and lecture lists
+  (generated on demand from the batch id).
 - **Watch / player** (`/watch/:batchId/:lectureId`) — lecture playlist + player shell.
 - **Auth** — client-side session (localStorage). Google sign-in is mocked; swap
   in a real provider (Firebase / Auth0 / NextAuth) when wiring it up.
 
-> ⚠️ **Content notice.** All batches, subjects and lectures in `src/data/batches.ts`
-> are **placeholder / sample data** for the UI. The original site aggregates
-> Physics Wallah's paid material; this clone does **not** include or link to any
-> copyrighted videos, notes, or DPPs. Populate `src/data/batches.ts` (or your own
-> API) with content you have the rights to distribute.
+> ⚠️ **Content notice.** All **19,000 batches** in this clone are **generated,
+> placeholder / sample data** (see `src/data/catalog.ts`). The original site
+> aggregates Physics Wallah's paid material; this clone does **not** include or
+> link to any copyrighted videos, notes, or DPPs. Populate the catalog with
+> content you have the rights to distribute.
+
+## Using your own batch data
+
+The catalog is produced by `makeCatalog()` in `src/data/catalog.ts`. To use real
+data you have the rights to:
+
+1. Replace `makeCatalog(TOTAL)` with your own loader, e.g. fetch from an API or
+   import a JSON/CSV. Items just need to match the `BatchCard` shape
+   (`id, title, tag, exam, subtitle, students, rating, gradient`).
+2. For the detail/watch pages, `getBatch(id)` expands a card into a full `Batch`
+   (subjects → chapters → lectures). Point it at your own detail source instead
+   of the built-in generator.
+3. Keep the id stable and unique — it's used in the `/batch/:id` and
+   `/watch/:batchId/:lectureId` URLs.
 
 ## Local development
 
@@ -48,8 +64,9 @@ src/
   App.tsx             # routes + auth guard
   index.css           # design system
   lib/auth.tsx        # mock auth context
-  data/batches.ts     # ★ sample batch/lecture data
+  data/catalog.ts     # ★ 19k sample batch generator + search/getBatch
   components/         # Logo, StarRating, Navbar, Icons
   pages/              # Landing, Batches, BatchDetail, Watch, NotFound
 public/favicon.svg
+server.mjs           # zero-dep static server (preview / npm run serve)
 ```
