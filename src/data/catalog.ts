@@ -1,11 +1,11 @@
 // ---------------------------------------------------------------------------
-// SAMPLE catalog for the EduVibe clone.
+// Batch / subject generators + resolvers for the clone.
 //
-// This module GENERATES a 19,000-entry batch catalog deterministically so the
-// clone demonstrates real scale (search / filter / pagination / detail). Every
-// entry here is placeholder data. Replace `makeCatalog()` output with your own
-// rights-cleared batch list (e.g. fetch from your API or import a JSON/CSV) —
-// the rest of the app works unchanged as long as items match `BatchCard`.
+// The batch LIST shown on /batches lives in `nexusBatches.ts` (real metadata
+// imported from the source site). Here we only GENERATE the per-batch detail
+// (subjects → chapters → lectures) as SAMPLE content, since the original site's
+// actual lectures/notes/DPPs are copyrighted. Swap `getBatch()` /
+// `getSubjectByIds()` for your own rights-cleared data sources.
 // ---------------------------------------------------------------------------
 
 export type Exam = "JEE" | "NEET" | "Foundation" | "Board" | "SSC" | "CUET";
@@ -60,28 +60,6 @@ export interface BatchCard {
   gradient: string;
   image?: string;
 }
-
-export const TOTAL = 19000;
-
-const EXAMS: Exam[] = ["JEE", "NEET", "Foundation", "Board", "SSC", "CUET"];
-
-const SERIES: Record<Exam, string[]> = {
-  JEE: ["Lakshya", "Arjuna", "Prayas", "Udaan", "Saksham", "Aim", "Rise"],
-  NEET: ["Yakeen", "Arjuna NEET", "Prayas NEET", "Diksha", "Nishchay"],
-  Foundation: ["Foundation", "Vidyapeeth", "Ignite", "Shiksha"],
-  Board: ["Board Crash", "CBSE Pro", "Sample Paper", "Revision"],
-  SSC: ["SSC CGL", "SSC CHSL", "SSC GD", "GN"],
-  CUET: ["CUET UG", "Domain", "Language"],
-};
-
-const TAGS: Record<Exam, string[]> = {
-  JEE: ["Class 11", "Class 12", "Dropper", "Crash"],
-  NEET: ["Class 11", "Class 12", "Dropper", "Crash"],
-  Foundation: ["Class 9", "Class 10", "Class 8"],
-  Board: ["Class 10", "Class 12"],
-  SSC: ["Tier 1", "Tier 2", "Pre"],
-  CUET: ["Domain", "Language", "General"],
-};
 
 const GRADIENTS = [
   "linear-gradient(135deg,#ffd02f,#f5b800 60%,#ff8a3d)",
@@ -145,35 +123,6 @@ function mulberry32(a: number) {
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
-/** Build one catalog card from its index (deterministic). */
-export function makeCard(i: number): BatchCard {
-  const rng = mulberry32(hashStr("card" + i));
-  const exam = EXAMS[Math.floor(rng() * EXAMS.length)];
-  const series = SERIES[exam][Math.floor(rng() * SERIES[exam].length)];
-  const tag = TAGS[exam][Math.floor(rng() * TAGS[exam].length)];
-  const year = 2024 + Math.floor(rng() * 4);
-  const grad = GRADIENTS[Math.floor(rng() * GRADIENTS.length)];
-  const students = Math.floor(rng() * 900) + 40 + (rng() > 0.5 ? "K" : "");
-  const rating = +(4.5 + rng() * 0.5).toFixed(1);
-  return {
-    id: "b" + i,
-    title: `${series} ${exam} ${year}`,
-    tag,
-    exam,
-    subtitle: `${series} batch for ${exam} ${tag} aspirants`,
-    students,
-    rating,
-    gradient: grad,
-  };
-}
-
-/** Generate `count` catalog cards. */
-export function makeCatalog(count: number = TOTAL): BatchCard[] {
-  const out: BatchCard[] = new Array(count);
-  for (let i = 0; i < count; i++) out[i] = makeCard(i);
-  return out;
-}
-
 /** Expand a card into a full Batch (subjects/chapters/lectures) on demand. */
 export function buildBatchDetail(card: BatchCard): Batch {
   const rng = mulberry32(hashStr(card.id));
@@ -219,23 +168,21 @@ export function buildBatchDetail(card: BatchCard): Batch {
   };
 }
 
-/** Build a deterministic sample card from ANY id (e.g. a PW batchId). */
+/** Deterministic sample card for any id the clone has no metadata for yet
+ *  (e.g. a PW batchId). Keeps detail/subject/watch pages functional. */
 export function makeCardFromId(id: string): BatchCard {
   const rng = mulberry32(hashStr(id));
-  const exam = EXAMS[Math.floor(rng() * EXAMS.length)];
-  const series = SERIES[exam][Math.floor(rng() * SERIES[exam].length)];
-  const tag = TAGS[exam][Math.floor(rng() * TAGS[exam].length)];
-  const year = 2024 + Math.floor(rng() * 4);
+  const exams = ["JEE", "NEET", "Foundation", "Board", "SSC", "CUET"];
+  const exam = exams[Math.floor(rng() * exams.length)];
   const grad = GRADIENTS[Math.floor(rng() * GRADIENTS.length)];
-  const students = Math.floor(rng() * 900) + 40 + (rng() > 0.5 ? "K" : "");
   const rating = +(4.5 + rng() * 0.5).toFixed(1);
   return {
     id,
-    title: `${series} ${exam} ${year}`,
-    tag,
+    title: `Batch ${id.slice(0, 8)}`,
+    tag: exam,
     exam,
-    subtitle: `Batch ${id.slice(0, 8)} — ${series} for ${exam} ${tag} aspirants`,
-    students,
+    subtitle: `Sample batch generated for id ${id.slice(0, 8)}`,
+    students: "—",
     rating,
     gradient: grad,
   };
@@ -271,10 +218,6 @@ export function getBatch(id: string): Batch | undefined {
       ...batch,
       description: `${real.title} — ${real.exam} batch (${real.language}). Sample subjects & lectures shown; connect your own content source.`,
     };
-  }
-  if (id.startsWith("b")) {
-    const n = parseInt(id.slice(1), 10);
-    if (!Number.isNaN(n)) return buildBatchDetail(makeCard(n));
   }
   return buildBatchDetail(makeCardFromId(id));
 }
