@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { useAuth } from "./lib/auth";
 import { Landing } from "./pages/Landing";
 import { Batches } from "./pages/Batches";
@@ -12,6 +12,13 @@ function RequireAuth({ children }: { children: ReactNode }) {
   if (!ready) return null;
   if (!user) return <Navigate to="/" replace />;
   return <>{children}</>;
+}
+
+/** Mirrors the original site's /study?batchId=… URL. */
+function StudyRedirect() {
+  const [params] = useSearchParams();
+  const id = params.get("batchId");
+  return <Navigate to={id ? `/batch/${id}` : "/batches"} replace />;
 }
 
 export default function App() {
@@ -42,6 +49,7 @@ export default function App() {
           </RequireAuth>
         }
       />
+      <Route path="/study" element={<StudyRedirect />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

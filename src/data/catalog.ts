@@ -215,13 +215,36 @@ export function buildBatchDetail(card: BatchCard): Batch {
   };
 }
 
-/** Resolve a batch by id (generated catalog uses ids "b<index>"). */
+/** Build a deterministic sample card from ANY id (e.g. a PW batchId). */
+export function makeCardFromId(id: string): BatchCard {
+  const rng = mulberry32(hashStr(id));
+  const exam = EXAMS[Math.floor(rng() * EXAMS.length)];
+  const series = SERIES[exam][Math.floor(rng() * SERIES[exam].length)];
+  const tag = TAGS[exam][Math.floor(rng() * TAGS[exam].length)];
+  const year = 2024 + Math.floor(rng() * 4);
+  const grad = GRADIENTS[Math.floor(rng() * GRADIENTS.length)];
+  const students = Math.floor(rng() * 900) + 40 + (rng() > 0.5 ? "K" : "");
+  const rating = +(4.5 + rng() * 0.5).toFixed(1);
+  return {
+    id,
+    title: `${series} ${exam} ${year}`,
+    tag,
+    exam,
+    subtitle: `Batch ${id.slice(0, 8)} — ${series} for ${exam} ${tag} aspirants`,
+    students,
+    rating,
+    gradient: grad,
+  };
+}
+
+/** Resolve a batch by id. Handles the "b<index>" catalog ids and any other id
+ *  (e.g. a PW batchId) by deriving a deterministic sample batch. */
 export function getBatch(id: string): Batch | undefined {
   if (id.startsWith("b")) {
     const n = parseInt(id.slice(1), 10);
     if (!Number.isNaN(n)) return buildBatchDetail(makeCard(n));
   }
-  return undefined;
+  return buildBatchDetail(makeCardFromId(id));
 }
 
 /** Filter the catalog by free-text query + exam tab. */
