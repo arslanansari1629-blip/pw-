@@ -1,7 +1,7 @@
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { getBatch, getSubjectByIds } from "../data/catalog";
 import { PlayIcon } from "../components/Icons";
-import { Navbar } from "../components/Navbar";
+import { DashboardLayout } from "../components/Layout";
 import { useAuth } from "../lib/auth";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -27,8 +27,7 @@ export function Topic() {
   const totalLectures = subject.chapters.reduce((a, c) => a + c.lectures.length, 0);
 
   return (
-    <>
-      <Navbar />
+    <DashboardLayout>
       <main className="wrap page">
         <Link to={`/batch/${batchId}`} style={{ color: "var(--muted)", fontWeight: 600, fontSize: 14 }}>
           ← Back to batch
@@ -79,6 +78,6 @@ export function Topic() {
           </div>
         ))}
       </main>
-    </>
+    </DashboardLayout>
   );
 }

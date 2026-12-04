@@ -1,48 +1,99 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { nexusBatches, type NexusBatch } from "../data/nexusBatches";
-import { StarRating } from "../components/StarRating";
-import { SearchIcon } from "../components/Icons";
-import { Navbar } from "../components/Navbar";
+import { DashboardLayout } from "../components/Layout";
 
-const PAGE = 24;
+const CHIPS = ["All", "JEE", "NEET", "Competitive"];
 
-function filterBatches(list: NexusBatch[], query: string, exam: string) {
-  const q = query.trim().toLowerCase();
-  return list.filter((b) => {
-    const okExam = exam === "All" || b.exam === exam;
-    const okQ =
-      !q ||
-      b.title.toLowerCase().includes(q) ||
-      b.exam.toLowerCase().includes(q) ||
-      b.language.toLowerCase().includes(q);
-    return okExam && okQ;
-  });
+function matchChip(b: NexusBatch, chip: string) {
+  if (chip === "All") return true;
+  if (chip === "Competitive") return b.exam === "Academic & Competitive";
+  return b.exam === chip;
+}
+
+function BatchCard({ b }: { b: NexusBatch }) {
+  const category = b.exam === "Academic & Competitive" ? "Competitive" : b.exam;
+  return (
+    <article className="batch-card">
+      <div className="card-banner" style={{ background: "linear-gradient(135deg,#1e293b,#0f172a)" }}>
+        {b.image && (
+          <img
+            className="banner-img"
+            src={b.image}
+            alt={b.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={(e) => (e.currentTarget.style.display = "none")}
+          />
+        )}
+        <div className="banner-top-pill">
+          <span>👑</span>
+          <span>Multiple plans inside</span>
+        </div>
+      </div>
+
+      <div className="card-content">
+        <div className="card-meta-top">
+          <span className="category-label">{category}</span>
+          <span className="lang-badge">{b.language}</span>
+        </div>
+
+        <h2 className="batch-title" title={b.title}>
+          {b.title}
+        </h2>
+
+        <div className="details-row">
+          <span>📖</span>
+          <span>{b.exam}</span>
+        </div>
+
+        <div className="status-row">
+          <span className="status-dot" />
+          <span>
+            {b.status} · Started {b.startedOn}
+          </span>
+        </div>
+
+        <div className="card-footer">
+          <div className="price-col">
+            <div className="price-main">
+              <span>{b.price}</span>
+              <span className="price-original">{b.mrp}</span>
+            </div>
+            <span className="price-discount">{b.discount}</span>
+          </div>
+
+          <div className="action-group">
+            <Link to={`/batch/${b.id}`} className="buy-btn">
+              Enroll Now
+            </Link>
+            <Link to={`/batch/${b.id}`} className="arrow-btn" aria-label="View details">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </Link>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
 }
 
 export function Batches() {
   const [params, setParams] = useSearchParams();
   const active = params.get("tab") || "All";
   const [query, setQuery] = useState("");
-  const [page, setPage] = useState(1);
 
-  // Exam tabs derived from the imported catalog.
-  const tabs = useMemo(() => {
-    const exams = Array.from(new Set(nexusBatches.map((b) => b.exam)));
-    return ["All", ...exams];
-  }, []);
-
-  const filtered = useMemo(
-    () => filterBatches(nexusBatches, query, active),
-    [query, active]
-  );
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE));
-  const safePage = Math.min(page, totalPages);
-  const pageItems = filtered.slice((safePage - 1) * PAGE, safePage * PAGE);
-
-  useEffect(() => {
-    setPage(1);
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return nexusBatches.filter(
+      (b) =>
+        matchChip(b, active) &&
+        (!q ||
+          b.title.toLowerCase().includes(q) ||
+          b.exam.toLowerCase().includes(q) ||
+          b.language.toLowerCase().includes(q))
+    );
   }, [query, active]);
 
   const setTab = (t: string) => {
@@ -50,126 +101,60 @@ export function Batches() {
     else setParams({ tab: t });
   };
 
-  const goTo = (p: number) => setPage(Math.min(Math.max(1, p), totalPages));
-
   return (
-    <>
-      <Navbar />
-      <main className="wrap page">
-        <div className="banner">
-          <div style={{ fontSize: 30 }}>🎓</div>
-          <div style={{ flex: 1 }}>
-            <h3>All Batches</h3>
-            <p>
-              {nexusBatches.length} batches imported from the source site — pick one to
-              start watching lectures, solving DPPs and revising notes. 100% free.
-            </p>
-          </div>
-        </div>
-
-        <div className="page__head">
-          <div>
-            <h1 className="page__title">All Batches</h1>
-            <p className="page__sub">
-              {filtered.length.toLocaleString()} result{filtered.length === 1 ? "" : "s"}
-              {query && ` for “${query}”`}
-            </p>
-          </div>
-          <label className="search">
-            <SearchIcon />
+    <DashboardLayout>
+      <div className="nx-main">
+        <div className="search-wrapper">
+          <div className="search-bar">
+            <svg className="s-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
             <input
-              placeholder="Search batches, e.g. Arjuna, JEE, Kannada"
+              className="nx-search"
+              placeholder="Search batches by name, exam (JEE, NEET), class..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
-          </label>
+            {query && (
+              <button className="clear-search-btn active" onClick={() => setQuery("")} aria-label="Clear">
+                ✕
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="tabs">
-          {tabs.map((t) => (
-            <button
-              key={t}
-              className={"tab" + (active === t ? " active" : "")}
-              onClick={() => setTab(t)}
-            >
+        <div className="heading-bar">
+          <h1 className="page-heading">All Batches</h1>
+          <span style={{ color: "var(--nx-muted)", fontSize: 13 }}>
+            {filtered.length} batch{filtered.length === 1 ? "" : "es"}
+          </span>
+        </div>
+
+        <div className="chips-row">
+          {CHIPS.map((t) => (
+            <button key={t} className={"filter-chip" + (active === t ? " active" : "")} onClick={() => setTab(t)}>
               {t}
             </button>
           ))}
         </div>
 
-        {pageItems.length === 0 ? (
-          <div className="empty">No batches match “{query}”. Try another search.</div>
+        {filtered.length === 0 ? (
+          <div className="empty-state">
+            <h3>No Batches Found</h3>
+            <p>Try searching for other terms like "Arjuna", "Lakshya", "JEE", or "NEET".</p>
+            <button className="reset-btn" onClick={() => { setQuery(""); setTab("All"); }}>
+              Reset Search
+            </button>
+          </div>
         ) : (
-          <div className="grid">
-            {pageItems.map((b) => (
-              <Link to={`/batch/${b.id}`} key={b.id} className="card">
-                <div className="card__media" style={{ background: undefined }}>
-                  {b.image && (
-                    <img
-                      src={b.image}
-                      alt={b.title}
-                      className="card__img"
-                      loading="lazy"
-                      onError={(e) => (e.currentTarget.style.display = "none")}
-                    />
-                  )}
-                  <span className="card__tag">{b.exam}</span>
-                  <span className="card__free">{b.discount}</span>
-                </div>
-                <div className="card__body">
-                  <h3 className="card__title">{b.title}</h3>
-                  <div className="card__meta">
-                    <StarRating value={4.9} /> · {b.language}
-                  </div>
-                  <p className="card__sub">
-                    {b.status} · Started {b.startedOn}
-                  </p>
-                  <div className="card__foot">
-                    <span className="price">
-                      <s>{b.mrp}</s> {b.price}
-                    </span>
-                    <span className="btn btn-primary" style={{ padding: "8px 16px", fontSize: 13 }}>
-                      Open
-                    </span>
-                  </div>
-                </div>
-              </Link>
+          <div className="batches-grid">
+            {filtered.map((b) => (
+              <BatchCard key={b.id} b={b} />
             ))}
           </div>
         )}
-
-        {totalPages > 1 && (
-          <div className="pager">
-            <button className="btn btn-ghost" onClick={() => goTo(1)} disabled={safePage === 1}>
-              « First
-            </button>
-            <button
-              className="btn btn-ghost"
-              onClick={() => goTo(safePage - 1)}
-              disabled={safePage === 1}
-            >
-              ‹ Prev
-            </button>
-            <span className="pager__info">
-              Page <strong>{safePage}</strong> of {totalPages.toLocaleString()}
-            </span>
-            <button
-              className="btn btn-ghost"
-              onClick={() => goTo(safePage + 1)}
-              disabled={safePage === totalPages}
-            >
-              Next ›
-            </button>
-            <button
-              className="btn btn-ghost"
-              onClick={() => goTo(totalPages)}
-              disabled={safePage === totalPages}
-            >
-              Last »
-            </button>
-          </div>
-        )}
-      </main>
-    </>
+      </div>
+    </DashboardLayout>
   );
 }

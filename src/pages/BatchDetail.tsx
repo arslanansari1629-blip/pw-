@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { getBatch } from "../data/catalog";
 import { StarRating } from "../components/StarRating";
 import { PlayIcon } from "../components/Icons";
-import { Navbar } from "../components/Navbar";
+import { DashboardLayout } from "../components/Layout";
 import { NotFound } from "./NotFound";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -27,8 +27,7 @@ export function BatchDetail() {
   const firstLecture = subject?.chapters[0]?.lectures[0];
 
   return (
-    <>
-      <Navbar />
+    <DashboardLayout>
       <main className="wrap page">
         <Link to="/batches" style={{ color: "var(--muted)", fontWeight: 600, fontSize: 14 }}>
           ← Back to batches
@@ -105,6 +104,6 @@ export function BatchDetail() {
           </div>
         )}
       </main>
-    </>
+    </DashboardLayout>
   );
 }

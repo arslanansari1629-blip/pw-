@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getBatch, getSubjectByIds, type Lecture } from "../data/catalog";
 import { PlayIcon } from "../components/Icons";
-import { Navbar } from "../components/Navbar";
+import { DashboardLayout } from "../components/Layout";
 import { NotFound } from "./NotFound";
 
 interface FlatLecture {
@@ -58,8 +58,7 @@ export function Watch() {
   const current = flat[active] ?? flat[0];
 
   return (
-    <>
-      <Navbar />
+    <DashboardLayout>
       <main className="wrap page">
         <Link to={`/batch/${batch.id}`} style={{ color: "var(--muted)", fontWeight: 600, fontSize: 14 }}>
           ← {batch.title}
@@ -106,6 +105,6 @@ export function Watch() {
           </aside>
         </div>
       </main>
-    </>
+    </DashboardLayout>
   );
 }
