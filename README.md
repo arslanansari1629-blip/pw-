@@ -1,7 +1,7 @@
-# EduVibe — PW Gateway & Learning Portal (Clone)
+# ArsVibe — PW Gateway & Learning Portal (OFFICAL)
 
-A faithful, deployable clone of the **Physics Wallah — EduVibe** site
-(`pw.eduvibe.cc.cd`): the split-screen landing/login experience, "Guest Access
+A faithful, deployable clone of the **Physics Wallah — ArsVibe** site
+(`pw.Arsvibe.cc.cd`): the split-screen landing/login experience, "Guest Access
 (Bypass)" flow, and a full batches → subjects → lectures → video-player dashboard.
 
 Built with **Vite + React + TypeScript**. Deploys to **Vercel** with zero config.
