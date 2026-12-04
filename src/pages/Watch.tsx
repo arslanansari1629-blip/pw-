@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getBatch, type Lecture } from "../data/catalog";
+import { getBatch, getSubjectByIds, type Lecture } from "../data/catalog";
 import { PlayIcon } from "../components/Icons";
 import { Navbar } from "../components/Navbar";
 import { NotFound } from "./NotFound";
@@ -17,6 +17,20 @@ export function Watch() {
 
   const flat = useMemo<FlatLecture[]>(() => {
     if (!batch) return [];
+    // Lectures linked from a /study/topic page carry ids of the form
+    // t_<batchId>_<subjectId>_<chapter>_<lecture>.
+    if (lectureId.startsWith("t_")) {
+      const parts = lectureId.split("_");
+      const subjectId = parts[2] ?? "";
+      const subj = getSubjectByIds(batchId, subjectId, "");
+      const out: FlatLecture[] = [];
+      for (const c of subj.chapters) {
+        for (const lec of c.lectures) {
+          out.push({ lec, subject: subj.name, chapter: c.name });
+        }
+      }
+      return out;
+    }
     const out: FlatLecture[] = [];
     for (const s of batch.subjects) {
       for (const c of s.chapters) {
@@ -26,13 +40,18 @@ export function Watch() {
       }
     }
     return out;
-  }, [batch]);
+  }, [batch, batchId, lectureId]);
 
   const currentIndex = Math.max(
     0,
     flat.findIndex((f) => f.lec.id === lectureId)
   );
   const [active, setActive] = useState(currentIndex);
+
+  // Keep the highlighted lecture in sync when navigating between lectures.
+  useEffect(() => {
+    setActive(currentIndex);
+  }, [currentIndex]);
 
   if (!batch) return <NotFound />;
 

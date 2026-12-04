@@ -16,6 +16,9 @@ Built with **Vite + React + TypeScript**. Deploys to **Vercel** with zero config
 - **Batch detail** (`/batch/:id`) — subjects, chapters and lecture lists
   (generated on demand from the batch id).
 - **Watch / player** (`/watch/:batchId/:lectureId`) — lecture playlist + player shell.
+- **Mirrors the original's URLs** — `/study?batchId=…` redirects to the batch page, and
+  `/study/topic?batchId=…&subjectId=…&name=…` renders that subject's chapters/lectures.
+  Any id resolves to deterministic **sample** content (no copyrighted PW data).
 - **Auth** — client-side session (localStorage). Google sign-in is mocked; swap
   in a real provider (Firebase / Auth0 / NextAuth) when wiring it up.
 

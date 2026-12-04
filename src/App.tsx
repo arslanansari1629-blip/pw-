@@ -4,6 +4,7 @@ import { Landing } from "./pages/Landing";
 import { Batches } from "./pages/Batches";
 import { BatchDetail } from "./pages/BatchDetail";
 import { Watch } from "./pages/Watch";
+import { Topic } from "./pages/Topic";
 import { NotFound } from "./pages/NotFound";
 import type { ReactNode } from "react";
 
@@ -50,6 +51,14 @@ export default function App() {
         }
       />
       <Route path="/study" element={<StudyRedirect />} />
+      <Route
+        path="/study/topic"
+        element={
+          <RequireAuth>
+            <Topic />
+          </RequireAuth>
+        }
+      />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

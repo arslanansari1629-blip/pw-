@@ -247,6 +247,43 @@ export function getBatch(id: string): Batch | undefined {
   return buildBatchDetail(makeCardFromId(id));
 }
 
+/** Build a deterministic sample Subject for a (batchId, subjectId) pair — used
+ *  to render the original site's /study/topic?batchId=&subjectId=&name= pages.
+ *  `name` is only used for display, not for the seed. */
+export function getSubjectByIds(
+  batchId: string,
+  subjectId: string,
+  name: string
+): Subject {
+  const rng = mulberry32(hashStr(batchId + "::" + subjectId));
+  const nCh = 3 + Math.floor(rng() * 4);
+  const chapters: Chapter[] = [];
+  for (let c = 0; c < nCh; c++) {
+    const nLec = 4 + Math.floor(rng() * 5);
+    const lectures: Lecture[] = [];
+    for (let l = 0; l < nLec; l++) {
+      const t = rng();
+      const type: LectureType = t < 0.7 ? "video" : t < 0.85 ? "notes" : "dpp";
+      const unit = CHAPTER_NAMES[c].split(" — ")[1] ?? CHAPTER_NAMES[c];
+      const dur =
+        type === "video"
+          ? `${30 + Math.floor(rng() * 40)}:${pad2(Math.floor(rng() * 60))}`
+          : type === "notes"
+          ? "PDF"
+          : `${15 + Math.floor(rng() * 20)} Qs`;
+      lectures.push({
+        id: `t_${batchId}_${subjectId}_${c}_${l}`,
+        title: `${LECTURE_TITLES[l % LECTURE_TITLES.length]} — ${unit}`,
+        duration: dur,
+        type,
+        done: rng() > 0.6,
+      });
+    }
+    chapters.push({ id: `t_${batchId}_${subjectId}_${c}`, name: CHAPTER_NAMES[c], lectures });
+  }
+  return { id: subjectId, name: name || "Subject", icon: "📘", chapters };
+}
+
 /** Filter the catalog by free-text query + exam tab. */
 export function searchCatalog(
   cards: BatchCard[],
