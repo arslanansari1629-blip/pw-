@@ -29,7 +29,7 @@ export function Landing() {
         <div className="auth__top">
           <Logo size={38} />
           <span className="auth__badge">
-            <ShieldIcon /> Bharat's #1 Learning Platform
+            <ShieldIcon /> Trusted by 2k+ Learners
           </span>
         </div>
 
@@ -38,7 +38,7 @@ export function Landing() {
           <h1 className="auth__title">
             Learning That's Smart, <em>Simple</em> &amp; 100% Free!
           </h1>
-          <p className="auth__tag">“Padh Lo Chahe Kahin Se, Selection Hoga Yahin Se!”</p>
+          <p className="auth__tag">Learn smart, prepare well — your goals start here!</p>
 
           <div className="auth__art">
             <span className="chip">⚡ JEE Main + Advanced</span>
@@ -69,7 +69,7 @@ export function Landing() {
       {/* Auth panel */}
       <section className="auth__panel">
         <div className="auth__card">
-          <div className="auth__hello">Welcome to PW</div>
+          <div className="auth__hello">Welcome to EduVibe</div>
           <h1>Sign in to continue</h1>
           <p className="sub">
             Access all batches, DPPs &amp; lectures for <strong>FREE</strong>

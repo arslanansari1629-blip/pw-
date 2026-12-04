@@ -1,14 +1,60 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { nexusBatches, type NexusBatch } from "../data/nexusBatches";
 import { DashboardLayout } from "../components/Layout";
 
-const CHIPS = ["All", "JEE", "NEET", "Competitive"];
+const CHIPS = [
+  "All",
+  "Online",
+  "Offline",
+  "JEE",
+  "NEET",
+  "Class 11",
+  "Class 12",
+  "UPSC",
+  "GATE",
+  "Olympiad",
+];
+
+const WORD_RULES: Record<string, string[]> = {
+  "Class 11": ["11th", "class 11", "class-11", "inter 1st", "1st puc", "arjuna", "uday"],
+  "Class 12": [
+    "12th",
+    "class 12",
+    "class-12",
+    "inter 2nd",
+    "2 puc",
+    "plus two",
+    "hsc",
+    "lakshya",
+    "parishram",
+  ],
+  UPSC: ["upsc", "csat", "ias", "prelims", "mppsc", "mpsc"],
+  GATE: ["gate", "ese"],
+  Olympiad: [
+    "olympiad",
+    "ioqm",
+    "rmo",
+    "inmo",
+    "nsep",
+    "nsec",
+    "nseb",
+    "nsejs",
+    "injso",
+    "inpho",
+    "incho",
+    "inbo",
+  ],
+};
 
 function matchChip(b: NexusBatch, chip: string) {
   if (chip === "All") return true;
-  if (chip === "Competitive") return b.exam === "Academic & Competitive";
-  return b.exam === chip;
+  if (chip === "Online") return !b.isOffline;
+  if (chip === "Offline") return b.isOffline;
+  if (b.exam === chip) return true;
+  const hay = `${b.title} ${b.byName}`.toLowerCase();
+  const words = WORD_RULES[chip];
+  return Boolean(words) && words.some((w) => hay.includes(w));
 }
 
 function BatchCard({ b }: { b: NexusBatch }) {
@@ -79,10 +125,13 @@ function BatchCard({ b }: { b: NexusBatch }) {
   );
 }
 
+const PAGE_SIZE = 24;
+
 export function Batches() {
   const [params, setParams] = useSearchParams();
   const active = params.get("tab") || "All";
   const [query, setQuery] = useState("");
+  const [visible, setVisible] = useState(PAGE_SIZE);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -92,9 +141,16 @@ export function Batches() {
         (!q ||
           b.title.toLowerCase().includes(q) ||
           b.exam.toLowerCase().includes(q) ||
-          b.language.toLowerCase().includes(q))
+          b.language.toLowerCase().includes(q) ||
+          b.byName.toLowerCase().includes(q))
     );
   }, [query, active]);
+
+  // Reset pagination whenever the search or filter changes.
+  useEffect(() => setVisible(PAGE_SIZE), [query, active]);
+
+  const shown = filtered.slice(0, visible);
+  const hasMore = visible < filtered.length;
 
   const setTab = (t: string) => {
     if (t === "All") setParams({});
@@ -148,11 +204,24 @@ export function Batches() {
             </button>
           </div>
         ) : (
-          <div className="batches-grid">
-            {filtered.map((b) => (
-              <BatchCard key={b.id} b={b} />
-            ))}
-          </div>
+          <>
+            <div className="batches-grid">
+              {shown.map((b) => (
+                <BatchCard key={b.id} b={b} />
+              ))}
+            </div>
+            {hasMore ? (
+              <div className="load-more-wrap">
+                <button className="load-more-btn" onClick={() => setVisible((v) => v + PAGE_SIZE)}>
+                  Load More (+{PAGE_SIZE} Batches)
+                </button>
+              </div>
+            ) : (
+              <div className="load-more-wrap">
+                <div className="end-message">✨ All batches loaded</div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </DashboardLayout>

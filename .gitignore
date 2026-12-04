@@ -12,3 +12,6 @@ vite.config.d.ts
 # Logs / OS
 *.log
 .DS_Store
+
+# Intermediate fetched API responses (raw JSON -> generated src/data/nexusBatches.ts)
+raw/

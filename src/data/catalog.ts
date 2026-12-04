@@ -214,9 +214,10 @@ export function getBatch(id: string): Batch | undefined {
   if (real) {
     const card = makeCardFromReal(real);
     const batch = buildBatchDetail(card);
+    const mode = real.isOffline ? "Offline centre" : "Online";
     return {
       ...batch,
-      description: `${real.title} — ${real.exam} batch (${real.language}). Sample subjects & lectures shown; connect your own content source.`,
+      description: `${real.title} — ${real.exam} batch (${real.language}). ${real.startedOn} to ${real.endDate}, ${mode}. Sample subjects & lectures shown; connect your own content source.`,
     };
   }
   return buildBatchDetail(makeCardFromId(id));

@@ -66,6 +66,7 @@ export default function App() {
           </RequireAuth>
         }
       />
+      <Route path="/pw" element={<Navigate to="/batches" replace />} />
       <Route path="/pw/batches" element={<Navigate to="/batches" replace />} />
       <Route path="/pw/subjects" element={<PwBatchRedirect />} />
       <Route path="/pw/enroll" element={<PwBatchRedirect />} />
