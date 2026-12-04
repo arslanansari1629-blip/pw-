@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Build output (Vercel builds this)
+dist/
+
+# TypeScript build artifacts
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Logs / OS
+*.log
+.DS_Store
