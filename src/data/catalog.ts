@@ -11,6 +11,8 @@
 export type Exam = "JEE" | "NEET" | "Foundation" | "Board" | "SSC" | "CUET";
 export type LectureType = "video" | "notes" | "dpp";
 
+import { nexusBatches, type NexusBatch } from "./nexusBatches";
+
 export interface Lecture {
   id: string;
   title: string;
@@ -36,25 +38,27 @@ export interface Batch {
   id: string;
   title: string;
   tag: string;
-  exam: Exam;
+  exam: string;
   subtitle: string;
   description: string;
   students: string;
   rating: number;
   gradient: string;
+  image?: string;
   subjects: Subject[];
 }
 
-/** Lightweight record used for the list/grid (keeps 19k entries cheap). */
+/** Lightweight record used for the list/grid. */
 export interface BatchCard {
   id: string;
   title: string;
   tag: string;
-  exam: Exam;
+  exam: string;
   subtitle: string;
   students: string;
   rating: number;
   gradient: string;
+  image?: string;
 }
 
 export const TOTAL = 19000;
@@ -237,9 +241,37 @@ export function makeCardFromId(id: string): BatchCard {
   };
 }
 
-/** Resolve a batch by id. Handles the "b<index>" catalog ids and any other id
- *  (e.g. a PW batchId) by deriving a deterministic sample batch. */
+/** Map of real batch ids (from nexuslearnings.ai.studio/pw/) → metadata. */
+const realMap = new Map<string, NexusBatch>(nexusBatches.map((b) => [b.id, b]));
+
+/** Build a card from a real scraped batch (title/exam/image preserved). */
+function makeCardFromReal(r: NexusBatch): BatchCard {
+  return {
+    id: r.id,
+    title: r.title,
+    tag: r.exam,
+    exam: r.exam,
+    subtitle: `${r.language} · ${r.status} · Started ${r.startedOn}`,
+    students: "—",
+    rating: 4.9,
+    gradient: GRADIENTS[hashStr(r.id) % GRADIENTS.length],
+    image: r.image,
+  };
+}
+
+/** Resolve a batch by id. If the id matches a real scraped batch, the title/
+ *  exam/image are preserved and only the subjects/lectures are generated as
+ *  sample content. Otherwise a deterministic sample batch is derived. */
 export function getBatch(id: string): Batch | undefined {
+  const real = realMap.get(id);
+  if (real) {
+    const card = makeCardFromReal(real);
+    const batch = buildBatchDetail(card);
+    return {
+      ...batch,
+      description: `${real.title} — ${real.exam} batch (${real.language}). Sample subjects & lectures shown; connect your own content source.`,
+    };
+  }
   if (id.startsWith("b")) {
     const n = parseInt(id.slice(1), 10);
     if (!Number.isNaN(n)) return buildBatchDetail(makeCard(n));

@@ -22,6 +22,13 @@ function StudyRedirect() {
   return <Navigate to={id ? `/batch/${id}` : "/batches"} replace />;
 }
 
+/** Mirrors the source site's /pw/subjects?batch_id=… and /pw/enroll?batchid=… URLs. */
+function PwBatchRedirect() {
+  const [params] = useSearchParams();
+  const id = params.get("batch_id") || params.get("batchid") || "";
+  return <Navigate to={id ? `/batch/${id}` : "/batches"} replace />;
+}
+
 export default function App() {
   return (
     <Routes>
@@ -59,6 +66,9 @@ export default function App() {
           </RequireAuth>
         }
       />
+      <Route path="/pw/batches" element={<Navigate to="/batches" replace />} />
+      <Route path="/pw/subjects" element={<PwBatchRedirect />} />
+      <Route path="/pw/enroll" element={<PwBatchRedirect />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

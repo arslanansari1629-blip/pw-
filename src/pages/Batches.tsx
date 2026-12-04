@@ -1,17 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import {
-  makeCatalog,
-  searchCatalog,
-  TOTAL,
-  type BatchCard,
-} from "../data/catalog";
+import { nexusBatches, type NexusBatch } from "../data/nexusBatches";
 import { StarRating } from "../components/StarRating";
 import { SearchIcon } from "../components/Icons";
 import { Navbar } from "../components/Navbar";
 
-const TABS = ["All", "JEE", "NEET", "Foundation", "Board", "SSC", "CUET"] as const;
 const PAGE = 24;
+
+function filterBatches(list: NexusBatch[], query: string, exam: string) {
+  const q = query.trim().toLowerCase();
+  return list.filter((b) => {
+    const okExam = exam === "All" || b.exam === exam;
+    const okQ =
+      !q ||
+      b.title.toLowerCase().includes(q) ||
+      b.exam.toLowerCase().includes(q) ||
+      b.language.toLowerCase().includes(q);
+    return okExam && okQ;
+  });
+}
 
 export function Batches() {
   const [params, setParams] = useSearchParams();
@@ -19,19 +26,21 @@ export function Batches() {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
 
-  // 19k-entry catalog generated once.
-  const catalog = useMemo<BatchCard[]>(() => makeCatalog(TOTAL), []);
+  // Exam tabs derived from the imported catalog.
+  const tabs = useMemo(() => {
+    const exams = Array.from(new Set(nexusBatches.map((b) => b.exam)));
+    return ["All", ...exams];
+  }, []);
 
   const filtered = useMemo(
-    () => searchCatalog(catalog, query, active),
-    [catalog, query, active]
+    () => filterBatches(nexusBatches, query, active),
+    [query, active]
   );
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE));
   const safePage = Math.min(page, totalPages);
   const pageItems = filtered.slice((safePage - 1) * PAGE, safePage * PAGE);
 
-  // Reset to first page whenever the filter changes.
   useEffect(() => {
     setPage(1);
   }, [query, active]);
@@ -50,10 +59,10 @@ export function Batches() {
         <div className="banner">
           <div style={{ fontSize: 30 }}>🎓</div>
           <div style={{ flex: 1 }}>
-            <h3>Welcome back, learner!</h3>
+            <h3>All Batches</h3>
             <p>
-              {TOTAL.toLocaleString()} batches available — pick one to start watching
-              lectures, solving DPPs and revising notes. 100% free.
+              {nexusBatches.length} batches imported from the source site — pick one to
+              start watching lectures, solving DPPs and revising notes. 100% free.
             </p>
           </div>
         </div>
@@ -69,7 +78,7 @@ export function Batches() {
           <label className="search">
             <SearchIcon />
             <input
-              placeholder="Search batches, e.g. Lakshya JEE"
+              placeholder="Search batches, e.g. Arjuna, JEE, Kannada"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -77,7 +86,7 @@ export function Batches() {
         </div>
 
         <div className="tabs">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button
               key={t}
               className={"tab" + (active === t ? " active" : "")}
@@ -94,18 +103,31 @@ export function Batches() {
           <div className="grid">
             {pageItems.map((b) => (
               <Link to={`/batch/${b.id}`} key={b.id} className="card">
-                <div className="card__media" style={{ background: b.gradient }}>
-                  <span className="card__tag">{b.tag}</span>
-                  <span className="card__free">FREE</span>
+                <div className="card__media" style={{ background: undefined }}>
+                  {b.image && (
+                    <img
+                      src={b.image}
+                      alt={b.title}
+                      className="card__img"
+                      loading="lazy"
+                      onError={(e) => (e.currentTarget.style.display = "none")}
+                    />
+                  )}
+                  <span className="card__tag">{b.exam}</span>
+                  <span className="card__free">{b.discount}</span>
                 </div>
                 <div className="card__body">
                   <h3 className="card__title">{b.title}</h3>
                   <div className="card__meta">
-                    <StarRating value={b.rating} count={b.students} />
+                    <StarRating value={4.9} /> · {b.language}
                   </div>
-                  <p style={{ color: "var(--muted)", fontSize: 13.5, margin: 0 }}>{b.subtitle}</p>
+                  <p className="card__sub">
+                    {b.status} · Started {b.startedOn}
+                  </p>
                   <div className="card__foot">
-                    <span className="card__meta">{b.exam}</span>
+                    <span className="price">
+                      <s>{b.mrp}</s> {b.price}
+                    </span>
                     <span className="btn btn-primary" style={{ padding: "8px 16px", fontSize: 13 }}>
                       Open
                     </span>
@@ -145,21 +167,6 @@ export function Batches() {
             >
               Last »
             </button>
-            <span className="pager__jump">
-              Go
-              <input
-                type="number"
-                min={1}
-                max={totalPages}
-                defaultValue={safePage}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    const v = Number((e.target as HTMLInputElement).value);
-                    if (v) goTo(v);
-                  }
-                }}
-              />
-            </span>
           </div>
         )}
       </main>
