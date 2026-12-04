@@ -566,7 +566,7 @@ img {
 .subject.active {
   background: var(--brand);
   color: var(--brand-ink);
-  border-color: var(--brandy-deep);
+  border-color: var(--brand-deep);
 }
 .subject .sb-ico {
   width: 22px;
