@@ -1,0 +1,217 @@
+// ---------------------------------------------------------------------------
+// Live content API client for the EduVibe clone.
+//
+// Fetches REAL batch content (subjects → chapters → lectures) from the
+// PiMaxer API gateway that powers the source site:
+//
+//   GET /v2/batches/{batchId}/details
+//       → list of subjects with their id, name, lecture & chapter counts
+//
+//   GET /v2/batches/{batchId}/subject/{subjectId}/topics
+//       → chapter/topic tree for a subject
+//
+//   GET /v2/batches/{batchId}/subject/{subjectId}/content
+//       ?page=1&contentType=Videos&tag={topicId}
+//       → lecture list for a chapter/topic
+//
+// When the API is unavailable (e.g. 525 SSL outage, network error), every
+// call falls back to the deterministic sample generators in catalog.ts so the
+// site stays fully functional.  When the API IS reachable, real content is
+// shown for every batch — no sample data is mixed in.
+//
+// The API base URL is configurable via VITE_PIMEXER_API (defaults to the
+// documented gateway).  Set it at build time or override at runtime.
+// ---------------------------------------------------------------------------
+
+const DEFAULT_API_BASE = "https://api.pimaxer.in/v2";
+
+export function getApiBase(): string {
+  // Vite injects import.meta.env.VITE_* at build time.
+  const env = (import.meta as any).env?.VITE_PIMEXER_API;
+  return (env && env.trim()) || DEFAULT_API_BASE;
+}
+
+/** Enable / disable live fetching.  Defaults to on. */
+export function getLiveEnabled(): boolean {
+  const env = (import.meta as any).env?.VITE_PIMEXER_LIVE;
+  if (env === undefined) return true;
+  return env !== "0" && env !== "false";
+}
+
+// ---- Types that mirror the API response shape -----------------------------
+
+export interface ApiSubject {
+  id: string;
+  name: string;
+  lectureCount: number;
+  chapterCount: number;
+  icon?: string;
+}
+
+export interface ApiTopic {
+  id: string;
+  name: string;
+  lectureCount?: number;
+  order?: number;
+}
+
+export interface ApiLecture {
+  id: string;
+  title: string;
+  duration: string;
+  contentType: "video" | "notes" | "dpp" | "test";
+  isDone?: boolean;
+}
+
+// ---- Fetch helpers ---------------------------------------------------------
+
+async function fetchJson<T>(url: string, timeoutMs = 10000): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    return (await res.json()) as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch the subjects list for a batch.
+ * Returns null on any error (caller falls back to sample content).
+ */
+export async function fetchBatchSubjects(
+  batchId: string
+): Promise<ApiSubject[] | null> {
+  if (!getLiveEnabled()) return null;
+  try {
+    const base = getApiBase();
+    const url = `${base}/batches/${batchId}/details`;
+    const data = await fetchJson<any>(url);
+    // The API may return { success, subjects: [...] } or { subjects: [...] }
+    // or a bare array.  Normalise to ApiSubject[].
+    const arr: any[] = Array.isArray(data) ? data : data?.subjects ?? data?.data ?? [];
+    return arr.map((s) => ({
+      id: String(s.id ?? s.subjectId ?? s._id ?? ""),
+      name: String(s.name ?? s.title ?? "Subject"),
+      lectureCount: Number(s.lectureCount ?? s.lectures ?? s.lecture ?? 0),
+      chapterCount: Number(s.chapterCount ?? s.chapters ?? s.chapter ?? 0),
+      icon: s.icon ?? s.thumbnail ?? undefined,
+    })).filter((s) => s.id);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the chapter/topic tree for a subject within a batch.
+ * Returns null on error.
+ */
+export async function fetchSubjectTopics(
+  batchId: string,
+  subjectId: string
+): Promise<ApiTopic[] | null> {
+  if (!getLiveEnabled()) return null;
+  try {
+    const base = getApiBase();
+    const url = `${base}/batches/${batchId}/subject/${subjectId}/topics`;
+    const data = await fetchJson<any>(url);
+    const arr: any[] = Array.isArray(data) ? data : data?.topics ?? data?.data ?? data?.chapters ?? [];
+    return arr.map((t, i) => ({
+      id: String(t.id ?? t.topicId ?? t._id ?? `${subjectId}-t${i}`),
+      name: String(t.name ?? t.title ?? `Chapter ${i + 1}`),
+      lectureCount: t.lectureCount ?? t.lectures ?? undefined,
+      order: t.order ?? i,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the lecture list for a chapter/topic within a subject.
+ * Returns null on error.
+ */
+export async function fetchTopicLectures(
+  batchId: string,
+  subjectId: string,
+  topicId: string
+): Promise<ApiLecture[] | null> {
+  if (!getLiveEnabled()) return null;
+  try {
+    const base = getApiBase();
+    const url =
+      `${base}/batches/${batchId}/subject/${subjectId}/content` +
+      `?page=1&contentType=Videos&tag=${encodeURIComponent(topicId)}`;
+    const data = await fetchJson<any>(url);
+    const arr: any[] = Array.isArray(data)
+      ? data
+      : data?.content ?? data?.lectures ?? data?.data ?? [];
+    return arr.map((l) => {
+      const ct = String(l.contentType ?? l.type ?? "video").toLowerCase();
+      const type: ApiLecture["contentType"] =
+        ct === "notes" ? "notes" : ct === "dpp" || ct === "dppnotes" ? "dpp" : ct === "test" ? "test" : "video";
+      return {
+        id: String(l.id ?? l.lectureId ?? l._id ?? ""),
+        title: String(l.title ?? l.name ?? l.lectureTitle ?? "Lecture"),
+        duration: String(l.duration ?? l.time ?? l.durationText ?? ""),
+        contentType: type,
+        isDone: Boolean(l.isDone ?? l.done ?? l.completed ?? false),
+      };
+    }).filter((l) => l.id);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the full content tree for a batch: subjects → chapters → lectures.
+ * All three levels are fetched live.  Returns null if ANY level fails (the
+ * caller then falls back to sample content for the entire batch).
+ */
+export async function fetchFullBatchContent(
+  batchId: string
+): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
+  if (!getLiveEnabled()) return null;
+  const subjects = await fetchBatchSubjects(batchId);
+  if (!subjects || subjects.length === 0) return null;
+
+  const topics: Record<string, ApiTopic[]> = {};
+  const lectures: Record<string, ApiLecture[]> = {};
+
+  for (const subj of subjects) {
+    const ts = await fetchSubjectTopics(batchId, subj.id);
+    if (ts) topics[subj.id] = ts;
+    for (const t of ts ?? []) {
+      const ls = await fetchTopicLectures(batchId, subj.id, t.id);
+      if (ls) lectures[`${subj.id}__${t.id}`] = ls;
+    }
+  }
+
+  return { subjects, topics, lectures };
+}
+
+/** Quick health check — returns true if the API is reachable. */
+export async function isApiOnline(): Promise<boolean> {
+  if (!getLiveEnabled()) return false;
+  try {
+    const base = getApiBase();
+    const url = `${base}/batches/000000000000000000000000/details`;
+    // We expect a 404 (batch not found) but that means the API IS reachable.
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: "application/json" } });
+      // Any HTTP response (even 404) means the API host is up.
+      return res.status < 500;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}

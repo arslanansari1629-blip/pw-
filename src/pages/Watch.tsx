@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getBatch, getSubjectByIds, type Lecture } from "../data/catalog";
+import { getBatchLive, getSubjectByIds, type Batch, type Lecture } from "../data/catalog";
 import { PlayIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
 import { NotFound } from "./NotFound";
@@ -11,17 +11,43 @@ interface FlatLecture {
   chapter: string;
 }
 
+type LoadState = "loading" | "ready" | "error";
+
 export function Watch() {
   const { batchId = "", lectureId = "" } = useParams();
-  const batch = getBatch(batchId);
+  const [batch, setBatch] = useState<Batch | null>(null);
+  const [state, setState] = useState<LoadState>("loading");
+
+  // Fetch live batch content on mount / when batchId changes.
+  useEffect(() => {
+    let cancelled = false;
+    setState("loading");
+    setBatch(null);
+    getBatchLive(batchId)
+      .then((b) => {
+        if (cancelled) return;
+        setBatch(b);
+        setState("ready");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setState("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [batchId]);
 
   const flat = useMemo<FlatLecture[]>(() => {
-    if (!batch) return [];
+    if (!batch || state !== "ready") return [];
+
     // Lectures linked from a /study/topic page carry ids of the form
     // t_<batchId>_<subjectId>_<chapter>_<lecture>.
     if (lectureId.startsWith("t_")) {
       const parts = lectureId.split("_");
       const subjectId = parts[2] ?? "";
+      // For topic-sourced lectures, we use the sample subject generator
+      // (the live API returns different id formats).
       const subj = getSubjectByIds(batchId, subjectId, "");
       const out: FlatLecture[] = [];
       for (const c of subj.chapters) {
@@ -31,6 +57,7 @@ export function Watch() {
       }
       return out;
     }
+
     const out: FlatLecture[] = [];
     for (const s of batch.subjects) {
       for (const c of s.chapters) {
@@ -40,7 +67,7 @@ export function Watch() {
       }
     }
     return out;
-  }, [batch, batchId, lectureId]);
+  }, [batch, batchId, lectureId, state]);
 
   const currentIndex = Math.max(
     0,
@@ -53,7 +80,22 @@ export function Watch() {
     setActive(currentIndex);
   }, [currentIndex]);
 
-  if (!batch) return <NotFound />;
+  if (state === "loading") {
+    return (
+      <DashboardLayout>
+        <main className="wrap page">
+          <div style={{ padding: "60px 0", textAlign: "center" }}>
+            <div className="spinner" style={{ width: 36, height: 36, border: "3px solid var(--line)", borderTopColor: "var(--brand)", borderRadius: "50%", margin: "0 auto", animation: "spin 0.8s linear infinite" }} />
+            <p style={{ color: "var(--muted)", marginTop: 16 }}>Loading lectures…</p>
+          </div>
+        </main>
+      </DashboardLayout>
+    );
+  }
+
+  if (state === "error" || !batch) {
+    return <NotFound />;
+  }
 
   const current = flat[active] ?? flat[0];
 
@@ -108,3 +150,5 @@ export function Watch() {
     </DashboardLayout>
   );
 }
+
+

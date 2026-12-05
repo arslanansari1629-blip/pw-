@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getBatch } from "../data/catalog";
+import { getBatchLive, type Batch } from "../data/catalog";
+import { isApiOnline } from "../lib/contentApi";
 import { StarRating } from "../components/StarRating";
 import { PlayIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
-import { NotFound } from "./NotFound";
 
 const TYPE_LABEL: Record<string, string> = {
   video: "Video",
@@ -12,17 +12,76 @@ const TYPE_LABEL: Record<string, string> = {
   dpp: "DPP",
 };
 
+type LoadState = "loading" | "ready" | "error";
+
 export function BatchDetail() {
   const { id = "" } = useParams();
-  const batch = getBatch(id);
-  const [subjectId, setSubjectId] = useState(batch?.subjects[0]?.id ?? "");
+  const [batch, setBatch] = useState<Batch | null>(null);
+  const [state, setState] = useState<LoadState>("loading");
+  const [apiOnline, setApiOnline] = useState<boolean | null>(null);
+  const [subjectId, setSubjectId] = useState("");
+
+  // Fetch live batch content on mount / when id changes.
+  useEffect(() => {
+    let cancelled = false;
+    setState("loading");
+    setBatch(null);
+    setSubjectId("");
+
+    isApiOnline().then(setApiOnline);
+
+    getBatchLive(id)
+      .then((b) => {
+        if (cancelled) return;
+        setBatch(b);
+        setSubjectId(b.subjects[0]?.id ?? "");
+        setState("ready");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setState("error");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
 
   const subject = useMemo(
     () => batch?.subjects.find((s) => s.id === subjectId) ?? batch?.subjects[0],
     [batch, subjectId]
   );
 
-  if (!batch) return <NotFound />;
+  if (state === "loading") {
+    return (
+      <DashboardLayout>
+        <main className="wrap page">
+          <div style={{ padding: "60px 0", textAlign: "center" }}>
+            <div className="spinner" style={spinnerStyle} />
+            <p style={{ color: "var(--muted)", marginTop: 16 }}>Loading batch content…</p>
+          </div>
+        </main>
+      </DashboardLayout>
+    );
+  }
+
+  if (state === "error" || !batch) {
+    return (
+      <DashboardLayout>
+        <main className="wrap page">
+          <div style={{ padding: "60px 0", textAlign: "center" }}>
+            <p style={{ color: "var(--red)", fontWeight: 700 }}>Could not load batch content.</p>
+            <p style={{ color: "var(--muted)", marginTop: 8 }}>
+              Please try again later.
+            </p>
+            <Link to="/batches" className="btn btn-primary" style={{ marginTop: 16 }}>
+              Back to batches
+            </Link>
+          </div>
+        </main>
+      </DashboardLayout>
+    );
+  }
 
   const firstLecture = subject?.chapters[0]?.lectures[0];
 
@@ -53,6 +112,36 @@ export function BatchDetail() {
           <div style={{ marginTop: 12, color: "#2a230f", fontWeight: 700 }}>
             <StarRating value={batch.rating} count={batch.students} /> students enrolled
           </div>
+          {apiOnline === false && (
+            <div
+              style={{
+                marginTop: 10,
+                background: "rgba(0,0,0,0.35)",
+                color: "#fff",
+                padding: "6px 12px",
+                borderRadius: 8,
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              ⚡ Content source temporarily unavailable — showing sample content. Live content will load automatically when the API recovers.
+            </div>
+          )}
+          {apiOnline === true && (
+            <div
+              style={{
+                marginTop: 10,
+                background: "rgba(33,194,103,0.25)",
+                color: "#fff",
+                padding: "6px 12px",
+                borderRadius: 8,
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              ✅ Live content loaded from API
+            </div>
+          )}
         </div>
 
         <div className="subjects">
@@ -107,3 +196,13 @@ export function BatchDetail() {
     </DashboardLayout>
   );
 }
+
+const spinnerStyle: React.CSSProperties = {
+  width: 36,
+  height: 36,
+  border: "3px solid var(--line)",
+  borderTopColor: "var(--brand)",
+  borderRadius: "50%",
+  margin: "0 auto",
+  animation: "spin 0.8s linear infinite",
+};

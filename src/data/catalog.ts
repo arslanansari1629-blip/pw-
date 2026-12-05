@@ -2,16 +2,24 @@
 // Batch / subject generators + resolvers for the clone.
 //
 // The batch LIST shown on /batches lives in `nexusBatches.ts` (real metadata
-// imported from the source site). Here we only GENERATE the per-batch detail
-// (subjects → chapters → lectures) as SAMPLE content, since the original site's
-// actual lectures/notes/DPPs are copyrighted. Swap `getBatch()` /
-// `getSubjectByIds()` for your own rights-cleared data sources.
+// imported from the source site).  Batch DETAIL content (subjects → chapters →
+// lectures) is fetched LIVE from the PiMaxer API gateway (see `contentApi.ts`).
+// When the API is unavailable, deterministic sample content is generated so the
+// UI stays fully functional.  Swap the API base / content source as needed.
 // ---------------------------------------------------------------------------
 
 export type Exam = "JEE" | "NEET" | "Foundation" | "Board" | "SSC" | "CUET";
 export type LectureType = "video" | "notes" | "dpp";
 
 import { nexusBatches, type NexusBatch } from "./nexusBatches";
+import {
+  fetchFullBatchContent,
+  fetchSubjectTopics,
+  fetchTopicLectures,
+  type ApiSubject,
+  type ApiTopic,
+  type ApiLecture,
+} from "../lib/contentApi";
 
 export interface Lecture {
   id: string;
@@ -123,7 +131,9 @@ function mulberry32(a: number) {
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
-/** Expand a card into a full Batch (subjects/chapters/lectures) on demand. */
+// ---- Sample content generators (fallback when API is unavailable) ---------
+
+/** Expand a card into a full Batch (subjects/chapters/lectures) as sample content. */
 export function buildBatchDetail(card: BatchCard): Batch {
   const rng = mulberry32(hashStr(card.id));
   const nSubj = 3 + Math.floor(rng() * 3);
@@ -168,8 +178,7 @@ export function buildBatchDetail(card: BatchCard): Batch {
   };
 }
 
-/** Deterministic sample card for any id the clone has no metadata for yet
- *  (e.g. a PW batchId). Keeps detail/subject/watch pages functional. */
+/** Deterministic sample card for any id the clone has no metadata for yet. */
 export function makeCardFromId(id: string): BatchCard {
   const rng = mulberry32(hashStr(id));
   const exams = ["JEE", "NEET", "Foundation", "Board", "SSC", "CUET"];
@@ -187,6 +196,8 @@ export function makeCardFromId(id: string): BatchCard {
     gradient: grad,
   };
 }
+
+// ---- Real batch metadata mapping --------------------------------------------
 
 /** Map of real batch ids (from nexuslearnings.ai.studio/pw/) → metadata. */
 const realMap = new Map<string, NexusBatch>(nexusBatches.map((b) => [b.id, b]));
@@ -206,26 +217,97 @@ function makeCardFromReal(r: NexusBatch): BatchCard {
   };
 }
 
-/** Resolve a batch by id. If the id matches a real scraped batch, the title/
- *  exam/image are preserved and only the subjects/lectures are generated as
- *  sample content. Otherwise a deterministic sample batch is derived. */
-export function getBatch(id: string): Batch | undefined {
+// ---- Live content: convert API responses to internal types ------------------
+
+/** Convert API subjects to internal Subject[] with chapters/lectures. */
+function apiSubjectsToSubjects(
+  subjects: ApiSubject[],
+  topics: Record<string, ApiTopic[]>,
+  lectures: Record<string, ApiLecture[]>
+): Subject[] {
+  return subjects.map((s) => {
+    const ts = topics[s.id] ?? [];
+    const chapters: Chapter[] = ts.map((t) => {
+      const ls = lectures[`${s.id}__${t.id}`] ?? [];
+      return {
+        id: t.id,
+        name: t.name,
+        lectures: ls.map((l) => ({
+          id: l.id,
+          title: l.title,
+          duration: l.duration,
+          type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
+          done: l.isDone,
+        })),
+      };
+    });
+    return {
+      id: s.id,
+      name: s.name,
+      icon: s.icon ?? "📘",
+      chapters,
+    };
+  });
+}
+
+// ---- Public API ------------------------------------------------------------
+
+/**
+ * Resolve a batch by id with LIVE content from the API.
+ *
+ * Tries to fetch real subjects → chapters → lectures from the PiMaxer API.
+ * On success, returns a Batch with real content.  On any failure (API down,
+ * network error, empty response), falls back to deterministic sample content
+ * so the page always renders.
+ *
+ * This is async — callers must await it and handle loading/error states.
+ */
+export async function getBatchLive(id: string): Promise<Batch> {
+  const real = realMap.get(id);
+  const card = real ? makeCardFromReal(real) : makeCardFromId(id);
+
+  const content = await fetchFullBatchContent(id);
+  if (content && content.subjects.length > 0) {
+    const subjects = apiSubjectsToSubjects(content.subjects, content.topics, content.lectures);
+    const mode = real?.isOffline ? "Offline centre" : "Online";
+    return {
+      ...card,
+      description: `${real?.title ?? card.title} — ${card.exam} batch. ${real?.language ?? ""} ${real ? `· ${real.startedOn} to ${real.endDate}, ${mode}` : ""}. Live content from the API.`,
+      subjects,
+    };
+  }
+
+  // API unavailable — fall back to sample content.
+  const sample = buildBatchDetail(card);
+  if (real) {
+    const mode = real.isOffline ? "Offline centre" : "Online";
+    sample.description = `${real.title} — ${real.exam} batch (${real.language}). ${real.startedOn} to ${real.endDate}, ${mode}. Content source temporarily unavailable; showing sample structure.`;
+  }
+  return sample;
+}
+
+/**
+ * Synchronous batch resolution (sample content only).
+ * Used by pages that need a synchronous fallback (e.g. Watch page navigation).
+ * For live content, use getBatchLive() instead.
+ */
+export function getBatch(id: string): Batch {
   const real = realMap.get(id);
   if (real) {
     const card = makeCardFromReal(real);
     const batch = buildBatchDetail(card);
     const mode = real.isOffline ? "Offline centre" : "Online";
-    return {
-      ...batch,
-      description: `${real.title} — ${real.exam} batch (${real.language}). ${real.startedOn} to ${real.endDate}, ${mode}. Sample subjects & lectures shown; connect your own content source.`,
-    };
+    batch.description = `${real.title} — ${real.exam} batch (${real.language}). ${real.startedOn} to ${real.endDate}, ${mode}. Sample subjects & lectures shown; connect your own content source.`;
+    return batch;
   }
   return buildBatchDetail(makeCardFromId(id));
 }
 
-/** Build a deterministic sample Subject for a (batchId, subjectId) pair — used
- *  to render the original site's /study/topic?batchId=&subjectId=&name= pages.
- *  `name` is only used for display, not for the seed. */
+/**
+ * Build a deterministic sample Subject for a (batchId, subjectId) pair — used
+ * to render the original site's /study/topic?batchId=&subjectId=&name= pages.
+ * `name` is only used for display, not for the seed.
+ */
 export function getSubjectByIds(
   batchId: string,
   subjectId: string,
@@ -258,6 +340,38 @@ export function getSubjectByIds(
     chapters.push({ id: `t_${batchId}_${subjectId}_${c}`, name: CHAPTER_NAMES[c], lectures });
   }
   return { id: subjectId, name: name || "Subject", icon: "📘", chapters };
+}
+
+/**
+ * Fetch a single subject's content live from the API, falling back to sample.
+ * Used by the Topic page for live subject → chapter → lecture rendering.
+ */
+export async function getSubjectLive(
+  batchId: string,
+  subjectId: string,
+  name: string
+): Promise<Subject> {
+  const [topics, sample] = await Promise.all([
+    fetchSubjectTopics(batchId, subjectId),
+    Promise.resolve(getSubjectByIds(batchId, subjectId, name)),
+  ]);
+
+  if (topics && topics.length > 0) {
+    const chapters: Chapter[] = [];
+    for (const t of topics) {
+      const ls = await fetchTopicLectures(batchId, subjectId, t.id);
+      const lectures: Lecture[] = (ls ?? []).map((l) => ({
+        id: l.id,
+        title: l.title,
+        duration: l.duration,
+        type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
+        done: l.isDone,
+      }));
+      chapters.push({ id: t.id, name: t.name, lectures });
+    }
+    return { id: subjectId, name, icon: sample.icon, chapters };
+  }
+  return sample;
 }
 
 /** Filter the catalog by free-text query + exam tab. */
