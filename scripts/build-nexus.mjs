@@ -1,9 +1,10 @@
 // One-off generator: reads raw/page*.json (fetched from the pw.live public
-// "All Batches" listing API, get-Batches.json?page=N&limit=500), dedupes by id,
-// maps fields to the NexusBatch shape used by the React app, and writes
-// chunked TS data modules behind a barrel (src/data/nexusBatches.ts).
+// "All Batches" listing API, get-Batches.json?page=N&limit=500) AND
+// raw/page_remaining.json (from rarestudy.github.io/rarestudy/batches.json),
+// dedupes by id, maps fields to the NexusBatch shape used by the React app,
+// and writes chunked TS data modules behind a barrel (src/data/nexusBatches.ts).
 //
-// With 14,719 records a single TS file would be ~5MB+, which risks build/bundle
+// With ~14,800 records a single TS file would be ~5MB+, which risks build/bundle
 // issues. Instead we emit src/data/nexusBatchesChunk000.ts, ...Chunk029.ts
 // (500 records each) and a barrel src/data/nexusBatches.ts that imports them.
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, unlinkSync } from "node:fs";
@@ -14,18 +15,48 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 const CHUNK_SIZE = 500;
 
-const files = readdirSync(join(root, "raw"))
+// --- Read pw.live API pages (pages 1-8, fields: id, name, byName, class,
+//     exam, language, photo, amount, start_date, end_date, slug, isOffline) ---
+const apiFiles = readdirSync(join(root, "raw"))
   .filter((f) => /^page\d+\.json$/.test(f))
   .sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
 
+// --- Read rarestudy batches (fields: _id, name, byName, slug, language,
+//     startDate, endDate, feeTotal, type, previewImage, subBatches) ---
+const rarestudyFile = "page_remaining.json";
+
 const seen = new Map();
 let total = 0;
-for (const f of files) {
+
+// Process pw.live API pages
+for (const f of apiFiles) {
   const data = JSON.parse(readFileSync(join(root, "raw", f), "utf8"));
   const batches = Array.isArray(data) ? data : (data.batches || []);
   for (const b of batches) {
     total++;
     if (!seen.has(b.id)) seen.set(b.id, b);
+  }
+}
+
+// Process rarestudy batches — map fields to match the API shape
+const rarestudyRaw = JSON.parse(readFileSync(join(root, "raw", rarestudyFile), "utf8"));
+for (const b of rarestudyRaw) {
+  total++;
+  if (!seen.has(b._id)) {
+    seen.set(b._id, {
+      id: b._id,
+      name: b.name,
+      byName: b.byName || "",
+      slug: b.slug || "",
+      language: b.language || "English",
+      start_date: b.startDate,
+      end_date: b.endDate,
+      amount: b.feeTotal,
+      exam: "",
+      photo: b.previewImage || "",
+      isOffline: false,
+      _type: b.type,
+    });
   }
 }
 
@@ -38,6 +69,7 @@ const batches = [...seen.values()];
 const TODAY = new Date("2026-12-04T00:00:00Z");
 
 function parseDate(s) {
+  if (!s) return null;
   // e.g. "01 Jul 2028"
   const m = s.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
   if (!m) return null;
@@ -63,15 +95,15 @@ const mapped = batches.map((b) => {
     exam: b.exam || "Academic & Competitive",
     language: b.language || "English",
     status: ongoing ? "Ongoing" : "Completed",
-    startedOn: b.start_date,
+    startedOn: b.start_date || "",
     price,
     mrp,
     discount,
     image: b.photo || "",
     byName: b.byName || "",
     isOffline: Boolean(b.isOffline),
-    endDate: b.end_date,
-    slug: b.slug,
+    endDate: b.end_date || "",
+    slug: b.slug || "",
   };
 });
 
@@ -107,22 +139,28 @@ for (const f of existing) {
 }
 
 // --- Write barrel ---
+const spreadLines = [];
+for (let i = 0; i < chunkCount; i++) {
+  spreadLines.push(`  ...nexusBatchesChunk${i},`);
+}
+
 const header = `// ---------------------------------------------------------------------------
-// Real batch catalog imported from https://pw.live/ — its public "All Batches"
-// listing API (/api/public/catalog/get-Batches.json, pages 1-30, 500 records
-// per page, fetched 2026-12-04). This is FACTUAL listing metadata only:
-// course titles, ids, exam, language, price, dates, banner URLs.
+// Real batch catalog imported from two public sources:
+//   1. https://pw.live/ — public "All Batches" listing API
+//      (/api/public/catalog/get-Batches.json, pages 1-8, 500 records/page)
+//   2. https://rarestudy.github.io/rarestudy/batches.json
+//      (14,201 batches, fetched 2026-11-08)
 //
-// It does NOT include any copyrighted lecture/video/note content. The batch
-// detail, subject and lecture pages are generated as SAMPLE content in
-// \`catalog.ts\` (getBatch) so the UI is functional without redistributing
-// the source's paid material. Point getBatch() at your own rights-cleared
-// data to replace it.
+// This is FACTUAL listing metadata only: course titles, ids, exam, language,
+// price, dates, banner URLs. It does NOT include any copyrighted lecture/
+// video/note content. The batch detail, subject and lecture pages are
+// generated as SAMPLE content in \`catalog.ts\` (getBatch) so the UI is
+// functional without redistributing the source's paid material. Point
+// getBatch() at your own rights-cleared data to replace it.
 //
-// Note: the source catalog holds 14,719 batches; this file carries all of them
-// across ${chunkCount} chunked data modules. Prices are shown "Free / 100% OFF"
-// to match the source site; \`mrp\` is the source's struck-through original
-// (amount x 1.4).
+// Combined unique batches: ${batches.length} across ${chunkCount} chunked
+// data modules. Prices are shown "Free / 100% OFF" to match the source site;
+// \`mrp\` is the source's struck-through original (amount x 1.4).
 // ---------------------------------------------------------------------------
 
 export interface NexusBatch {
@@ -145,50 +183,11 @@ export interface NexusBatch {
 ${importLines.join("\n")}
 
 export const nexusBatches: NexusBatch[] = [
-  ...nexusBatchesChunk0,
-  ...nexusBatchesChunk1,
-  ...nexusBatchesChunk2,
-  ...nexusBatchesChunk3,
-  ...nexusBatchesChunk4,
-  ...nexusBatchesChunk5,
-  ...nexusBatchesChunk6,
-  ...nexusBatchesChunk7,
-  ...nexusBatchesChunk8,
-  ...nexusBatchesChunk9,
-  ...nexusBatchesChunk10,
-  ...nexusBatchesChunk11,
-  ...nexusBatchesChunk12,
-  ...nexusBatchesChunk13,
-  ...nexusBatchesChunk14,
-  ...nexusBatchesChunk15,
-  ...nexusBatchesChunk16,
-  ...nexusBatchesChunk17,
-  ...nexusBatchesChunk18,
-  ...nexusBatchesChunk19,
-  ...nexusBatchesChunk20,
-  ...nexusBatchesChunk21,
-  ...nexusBatchesChunk22,
-  ...nexusBatchesChunk23,
-  ...nexusBatchesChunk24,
-  ...nexusBatchesChunk25,
-  ...nexusBatchesChunk26,
-  ...nexusBatchesChunk27,
-  ...nexusBatchesChunk28,
-  ...nexusBatchesChunk29,
+${spreadLines.join("\n")}
 ];
 `;
 
-// Adjust the barrel's chunk indices to match actual chunkCount
-const spreadLines = [];
-for (let i = 0; i < chunkCount; i++) {
-  spreadLines.push(`  ...nexusBatchesChunk${i},`);
-}
-const finalBarrel = header.replace(
-  /  \.\.\.nexusBatchesChunk\d+,[\s\S]*\];/,
-  spreadLines.join("\n") + "\n];"
-);
+writeFileSync(join(dataDir, "nexusBatches.ts"), header, "utf8");
 
-writeFileSync(join(dataDir, "nexusBatches.ts"), finalBarrel, "utf8");
-
-console.log(`pages read: ${files.length}, raw records: ${total}, unique: ${batches.length}`);
+console.log(`pages read: ${apiFiles.length} + ${rarestudyFile}, raw records: ${total}, unique: ${batches.length}`);
 console.log(`chunks written: ${chunkCount}, barrel: src/data/nexusBatches.ts`);
