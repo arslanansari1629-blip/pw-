@@ -368,6 +368,12 @@ export async function fetchVidcloudBatchContent(
     `${VIDCLOUD_API_BASE}/batches?id=${batchId}`,
     `${VIDCLOUD_API_BASE}/_batches/${batchId}`,
     `${VIDCLOUD_API_BASE}/batch/${batchId}/data`,
+    // PHP endpoint patterns (vidcloud uses PHP).
+    `${VIDCLOUD_API_BASE}/batch_details.php?id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/api.php?action=batch&id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/get_batch.php?id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/batch.php?id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/includes/api.php?action=batch&id=${batchId}`,
   ];
 
   let rawData: any = null;
@@ -457,6 +463,11 @@ async function fetchVidcloudMultiStage(
       `${VIDCLOUD_API_BASE}/subject/${subj.id}/lessons`,
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/lessons`,
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}`,
+      // PHP endpoint patterns.
+      `${VIDCLOUD_API_BASE}/subject_topics.php?id=${subj.id}`,
+      `${VIDCLOUD_API_BASE}/api.php?action=subject&id=${subj.id}`,
+      `${VIDCLOUD_API_BASE}/get_subject.php?id=${subj.id}`,
+      `${VIDCLOUD_API_BASE}/subject.php?id=${subj.id}`,
     ];
 
     let rawData: any = null;
@@ -494,6 +505,11 @@ async function fetchVidcloudMultiStage(
         `${VIDCLOUD_API_BASE}/subject/${subj.id}/topic/${t.id}/lectures`,
         `${VIDCLOUD_API_BASE}/subject/${subj.id}/topic/${t.id}/videos`,
         `${VIDCLOUD_API_BASE}/subject/${subj.id}/content?tag=${encodeURIComponent(t.id)}`,
+        // PHP endpoint patterns.
+        `${VIDCLOUD_API_BASE}/topic_content.php?id=${t.id}`,
+        `${VIDCLOUD_API_BASE}/api.php?action=topic&id=${t.id}`,
+        `${VIDCLOUD_API_BASE}/get_topic.php?id=${t.id}`,
+        `${VIDCLOUD_API_BASE}/topic.php?id=${t.id}`,
       ];
 
       let rawLectures: any[] = [];
@@ -544,6 +560,11 @@ export async function fetchVidcloudSubjectContent(
     `${VIDCLOUD_API_BASE}/subject/${subjectId}/lessons`,
     `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/lessons`,
     `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}`,
+    // PHP endpoint patterns.
+    `${VIDCLOUD_API_BASE}/subject_topics.php?id=${subjectId}`,
+    `${VIDCLOUD_API_BASE}/api.php?action=subject&id=${subjectId}`,
+    `${VIDCLOUD_API_BASE}/get_subject.php?id=${subjectId}`,
+    `${VIDCLOUD_API_BASE}/subject.php?id=${subjectId}`,
   ];
 
   let rawData: any = null;
@@ -580,6 +601,11 @@ export async function fetchVidcloudSubjectContent(
       `${VIDCLOUD_API_BASE}/subject/${subjectId}/topic/${t.id}/lectures`,
       `${VIDCLOUD_API_BASE}/subject/${subjectId}/topic/${t.id}/videos`,
       `${VIDCLOUD_API_BASE}/subject/${subjectId}/content?tag=${encodeURIComponent(t.id)}`,
+      // PHP endpoint patterns.
+      `${VIDCLOUD_API_BASE}/topic_content.php?id=${t.id}`,
+      `${VIDCLOUD_API_BASE}/api.php?action=topic&id=${t.id}`,
+      `${VIDCLOUD_API_BASE}/get_topic.php?id=${t.id}`,
+      `${VIDCLOUD_API_BASE}/topic.php?id=${t.id}`,
     ];
 
     let rawLectures: any[] = [];

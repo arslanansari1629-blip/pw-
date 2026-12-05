@@ -301,6 +301,104 @@ async function proxyVidcloudSpa(request: Request): Promise<Response> {
 }
 
 /**
+ * Discovery endpoint — fetches the vidcloud SPA HTML, extracts JavaScript
+ * bundle URLs, fetches each bundle, and searches for API endpoint patterns
+ * (fetch(), $.ajax, XMLHttpRequest, /api/, .php, etc.). Returns the discovered
+ * endpoints so we can identify the real API structure.
+ *
+ * GET /api/vidcloud/_discover
+ */
+async function discoverVidcloud(): Promise<Response> {
+  const report: Record<string, any> = { timestamp: new Date().toISOString() };
+  const ua = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    Accept: "text/html, application/javascript, */*",
+  };
+
+  // 1. Fetch the SPA HTML.
+  let spaHtml = "";
+  try {
+    const spaRes = await fetch(`${VIDCLOUD_BASE}/`, { method: "GET", headers: ua, redirect: "follow" });
+    spaHtml = await spaRes.text();
+    report.spaHtml = {
+      status: spaRes.status,
+      contentType: spaRes.headers.get("content-type"),
+      length: spaHtml.length,
+      bodySnippet: spaHtml.slice(0, 500),
+    };
+  } catch (err: any) {
+    report.spaHtml = { error: err?.message ?? "fetch failed" };
+    return corsResponse(200, JSON.stringify(report, null, 2));
+  }
+
+  // 2. Extract JavaScript bundle URLs from the HTML.
+  const scriptUrls: string[] = [];
+  const scriptRegex = /<script[^>]+src=["']([^"']+)["']/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRegex.exec(spaHtml)) !== null) {
+    const src = match[1];
+    if (src.startsWith("http") || src.startsWith("/")) {
+      scriptUrls.push(src.startsWith("http") ? src : `${VIDCLOUD_BASE}${src}`);
+    }
+  }
+  report.scriptUrls = scriptUrls;
+
+  // 3. Also search the HTML itself for API patterns.
+  const htmlApiPatterns: string[] = [];
+  const htmlPatterns = [
+    /(?:fetch|ajax|url|api)\s*[:\(]\s*["'`]([^"'`]*(?:batch|subject|topic|api)[^"'`]*)["'`]/gi,
+    /["'`](\/[^"'`]*(?:\.php|\/api\/|\/batch\/|\/subject\/|\/topic\/)[^"'`]*)["'`]/gi,
+  ];
+  for (const regex of htmlPatterns) {
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(spaHtml)) !== null) {
+      htmlApiPatterns.push(m[1]);
+    }
+  }
+  report.htmlApiPatterns = [...new Set(htmlApiPatterns)];
+
+  // 4. Fetch each JS bundle and search for API endpoint patterns.
+  const discoveredEndpoints: string[] = [];
+  const bundleReports: Record<string, any> = {};
+
+  for (const scriptUrl of scriptUrls.slice(0, 10)) {
+    try {
+      const jsRes = await fetch(scriptUrl, { method: "GET", headers: ua, redirect: "follow" });
+      const jsText = await jsRes.text();
+      bundleReports[scriptUrl] = {
+        status: jsRes.status,
+        length: jsText.length,
+      };
+
+      // Search for API endpoint patterns in the JS.
+      const patterns = [
+        /["'`](\/[^"'`]*(?:\.php|\/api\/)[^"'`]*)["'`]/gi,
+        /["'`](\/[^"'`]*(?:batch|subject|topic|lesson|content)[^"'`]*)["'`]/gi,
+        /(?:url|endpoint|apiUrl|baseUrl)\s*[:=]\s*["'`]([^"'`]+)["'`]/gi,
+        /fetch\s*\(\s*["'`]([^"'`]+)["'`]/gi,
+        /\$\.ajax\s*\(\s*\{[^}]*url\s*:\s*["'`]([^"'`]+)["'`]/gi,
+      ];
+      for (const regex of patterns) {
+        let m: RegExpExecArray | null;
+        while ((m = regex.exec(jsText)) !== null) {
+          if (m[1].length > 2 && !m[1].includes("${") && !m[1].includes("{")) {
+            discoveredEndpoints.push(m[1]);
+          }
+        }
+      }
+    } catch (err: any) {
+      bundleReports[scriptUrl] = { error: err?.message ?? "fetch failed" };
+    }
+  }
+
+  // Deduplicate discovered endpoints.
+  report.discoveredEndpoints = [...new Set(discoveredEndpoints)].slice(0, 100);
+  report.bundleReports = bundleReports;
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
+/**
  * Diagnostics endpoint — tests ALL endpoint patterns derived from the
  * vidcloud SPA route structure and returns a comprehensive report.
  *
@@ -374,6 +472,12 @@ async function diagnoseVidcloud(): Promise<Response> {
     ["batch_13", `${VIDCLOUD_BASE}/api/batches?id=${BID}`],
     ["batch_14", `${VIDCLOUD_BASE}/api/_batches/${BID}`],
     ["batch_15", `${VIDCLOUD_BASE}/api/batch/${BID}/data`],
+    // PHP endpoint patterns (vidcloud uses PHP).
+    ["batch_php_1", `${VIDCLOUD_BASE}/batch_details.php?id=${BID}`],
+    ["batch_php_2", `${VIDCLOUD_BASE}/api.php?action=batch&id=${BID}`],
+    ["batch_php_3", `${VIDCLOUD_BASE}/get_batch.php?id=${BID}`],
+    ["batch_php_4", `${VIDCLOUD_BASE}/batch.php?id=${BID}`],
+    ["batch_php_5", `${VIDCLOUD_BASE}/includes/api.php?action=batch&id=${BID}`],
   ];
   for (const [name, url] of batchEndpoints) {
     await probe(name, url);
@@ -391,6 +495,11 @@ async function diagnoseVidcloud(): Promise<Response> {
     ["subject_8", `${VIDCLOUD_BASE}/api/batch/${BID}/subject/${SID}`],
     ["subject_9", `${VIDCLOUD_BASE}/api/subject/${SID}/lessons`],
     ["subject_10", `${VIDCLOUD_BASE}/api/batch/${BID}/subject/${SID}/lessons`],
+    // PHP endpoint patterns.
+    ["subject_php_1", `${VIDCLOUD_BASE}/subject_topics.php?id=${SID}`],
+    ["subject_php_2", `${VIDCLOUD_BASE}/api.php?action=subject&id=${SID}`],
+    ["subject_php_3", `${VIDCLOUD_BASE}/get_subject.php?id=${SID}`],
+    ["subject_php_4", `${VIDCLOUD_BASE}/subject.php?id=${SID}`],
   ];
   for (const [name, url] of subjectEndpoints) {
     await probe(name, url);
@@ -410,6 +519,11 @@ async function diagnoseVidcloud(): Promise<Response> {
     ["topic_10", `${VIDCLOUD_BASE}/api/subject/${SID}/topic/${TID}/lectures`],
     ["topic_11", `${VIDCLOUD_BASE}/api/subject/${SID}/topic/${TID}/videos`],
     ["topic_12", `${VIDCLOUD_BASE}/api/subject/${SID}/content?tag=${TID}`],
+    // PHP endpoint patterns.
+    ["topic_php_1", `${VIDCLOUD_BASE}/topic_content.php?id=${TID}`],
+    ["topic_php_2", `${VIDCLOUD_BASE}/api.php?action=topic&id=${TID}`],
+    ["topic_php_3", `${VIDCLOUD_BASE}/get_topic.php?id=${TID}`],
+    ["topic_php_4", `${VIDCLOUD_BASE}/topic.php?id=${TID}`],
   ];
   for (const [name, url] of topicEndpoints) {
     await probe(name, url);
@@ -478,6 +592,15 @@ export default {
 
     if (request.method === "OPTIONS") {
       return corsResponse(204, "");
+    }
+
+    // --- Vidcloud discovery endpoint ---------------------------------------
+    if (url.pathname === "/api/vidcloud/_discover") {
+      try {
+        return await discoverVidcloud();
+      } catch (err: any) {
+        return corsResponse(502, JSON.stringify({ error: "discover_failed", message: err?.message ?? "Discovery request failed" }));
+      }
     }
 
     // --- Vidcloud diagnostics endpoint ------------------------------------
