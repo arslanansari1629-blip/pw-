@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getBatchLive, getSubjectByIds, type Batch, type Lecture } from "../data/catalog";
+import { getBatchLive, type Batch, type Lecture } from "../data/catalog";
 import { buildVidcloudUrl, buildNexusUrl, buildProxiedVideoUrl } from "../lib/player";
 import { PlayIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
@@ -42,21 +42,7 @@ export function Watch() {
   const flat = useMemo<FlatLecture[]>(() => {
     if (!batch || state !== "ready") return [];
 
-    // Lectures linked from a /study/topic page carry ids of the form
-    // t_<batchId>_<subjectId>_<chapter>_<lecture>.
-    if (lectureId.startsWith("t_")) {
-      const parts = lectureId.split("_");
-      const subjectId = parts[2] ?? "";
-      const subj = getSubjectByIds(batchId, subjectId, "");
-      const out: FlatLecture[] = [];
-      for (const c of subj.chapters) {
-        for (const lec of c.lectures) {
-          out.push({ lec, subject: subj.name, chapter: c.name });
-        }
-      }
-      return out;
-    }
-
+    // All lectures come from the live API — flat list across all subjects.
     const out: FlatLecture[] = [];
     for (const s of batch.subjects) {
       for (const c of s.chapters) {
@@ -172,10 +158,10 @@ export function Watch() {
                   </span>
                   <div className="player__note">
                     {current?.lec.type === "notes"
-                      ? "📄 Notes — PDF lecture (download from the batch page)."
+                      ? "📄 Notes — PDF lecture."
                       : current?.lec.type === "dpp"
-                      ? "📝 DPP — Practice problems (download from the batch page)."
-                      : "Sample video player. Live video will load here when the API is available."}
+                      ? "📝 DPP — Practice problems."
+                      : "🎬 Video player — no direct stream available for this lecture."}
                   </div>
                 </div>
               )}
@@ -184,7 +170,7 @@ export function Watch() {
             <h1 style={{ fontSize: 24, margin: "18px 0 4px" }}>{current.lec.title}</h1>
             <p style={{ color: "var(--muted)", margin: 0 }}>
               {current.subject} · {current.chapter} · {current.lec.duration}
-              {isVideo && playerConfig ? ` · ${playerConfig.label}` : " · Live video requires API access"}
+              {isVideo && playerConfig ? ` · ${playerConfig.label}` : ""}
             </p>
 
             {/* Video thumbnail */}
