@@ -16,6 +16,7 @@ import {
   fetchFullBatchContent,
   fetchSubjectTopics,
   fetchTopicLectures,
+  fetchVidcloudSubjectContent,
   type ApiSubject,
   type ApiTopic,
   type ApiLecture,
@@ -257,34 +258,7 @@ function apiSubjectsToSubjects(
       return {
         id: t.id,
         name: t.name,
-        lectures: ls.map((l) => ({
-          id: l.id,
-          title: l.title,
-          duration: l.duration,
-          type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
-          done: l.isDone,
-          videoId: l.videoId,
-          subjectId: l.subjectId,
-          topicId: l.topicId,
-          subject_slug: l.subject_slug,
-          topic_slug: l.topic_slug,
-          teacher: l.teacher,
-          faculty_image: l.faculty_image,
-          image: l.image,
-          urlType: l.urlType,
-          lecture_type: l.lecture_type,
-          isLive: l.isLive,
-          batch_name: l.batch_name,
-          subject: l.subject,
-          batch_id: l.batch_id,
-          program_id: l.program_id,
-          typeId: l.typeId,
-          video_url: l.video_url,
-          video_name: l.video_name,
-          video_img: l.video_img,
-          video_type: l.video_type,
-          play_type: l.play_type,
-        })),
+        lectures: ls.map((l) => mapApiLecture(l)),
       };
     });
     return {
@@ -390,6 +364,7 @@ export function getSubjectByIds(
 
 /**
  * Fetch a single subject's content live from the API, falling back to sample.
+ * Tries vidcloud first (PRIMARY — has direct video URLs), then PiMaxer.
  * Used by the Topic page for live subject → chapter → lecture rendering.
  */
 export async function getSubjectLive(
@@ -402,43 +377,63 @@ export async function getSubjectLive(
     Promise.resolve(getSubjectByIds(batchId, subjectId, name)),
   ]);
 
+  // Try vidcloud first for the full subject content (topics + lectures).
+  const vidcloudContent = await fetchVidcloudSubjectContent(batchId, subjectId);
+  if (vidcloudContent && vidcloudContent.topics.length > 0) {
+    const chapters: Chapter[] = vidcloudContent.topics.map((t) => {
+      const ls = vidcloudContent.lectures[`${subjectId}__${t.id}`] ?? [];
+      return {
+        id: t.id,
+        name: t.name,
+        lectures: ls.map((l) => mapApiLecture(l)),
+      };
+    });
+    return { id: subjectId, name, icon: sample.icon, chapters };
+  }
+
+  // Fall back to PiMaxer.
   if (topics && topics.length > 0) {
     const chapters: Chapter[] = [];
     for (const t of topics) {
       const ls = await fetchTopicLectures(batchId, subjectId, t.id);
-      const lectures: Lecture[] = (ls ?? []).map((l) => ({
-        id: l.id,
-        title: l.title,
-        duration: l.duration,
-        type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
-        done: l.isDone,
-        videoId: l.videoId,
-        subjectId: l.subjectId,
-        topicId: l.topicId,
-        subject_slug: l.subject_slug,
-        topic_slug: l.topic_slug,
-        teacher: l.teacher,
-        faculty_image: l.faculty_image,
-        image: l.image,
-        urlType: l.urlType,
-        lecture_type: l.lecture_type,
-        isLive: l.isLive,
-        batch_name: l.batch_name,
-        subject: l.subject,
-        batch_id: l.batch_id,
-        program_id: l.program_id,
-        typeId: l.typeId,
-        video_url: l.video_url,
-        video_name: l.video_name,
-        video_img: l.video_img,
-        video_type: l.video_type,
-        play_type: l.play_type,
-      }));
-      chapters.push({ id: t.id, name: t.name, lectures });
+      chapters.push({ id: t.id, name: t.name, lectures: (ls ?? []).map((l) => mapApiLecture(l)) });
     }
     return { id: subjectId, name, icon: sample.icon, chapters };
   }
+
   return sample;
+}
+
+/** Map an ApiLecture to the internal Lecture type (shared by all live sources). */
+function mapApiLecture(l: ApiLecture): Lecture {
+  return {
+    id: l.id,
+    title: l.title,
+    duration: l.duration,
+    type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
+    done: l.isDone,
+    videoId: l.videoId,
+    subjectId: l.subjectId,
+    topicId: l.topicId,
+    subject_slug: l.subject_slug,
+    topic_slug: l.topic_slug,
+    teacher: l.teacher,
+    faculty_image: l.faculty_image,
+    image: l.image,
+    urlType: l.urlType,
+    lecture_type: l.lecture_type,
+    isLive: l.isLive,
+    batch_name: l.batch_name,
+    subject: l.subject,
+    batch_id: l.batch_id,
+    program_id: l.program_id,
+    typeId: l.typeId,
+    video_url: l.video_url,
+    video_name: l.video_name,
+    video_img: l.video_img,
+    video_type: l.video_type,
+    play_type: l.play_type,
+  };
 }
 
 /** Filter the catalog by free-text query + exam tab. */
