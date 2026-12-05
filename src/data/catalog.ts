@@ -28,8 +28,8 @@ export interface Lecture {
   type: LectureType;
   done?: boolean;
 
-  // ---- Video player metadata (from the PiMaxer player URL contract) ----
-  // Present on video lectures; used to build a working player URL.
+  // ---- Video player metadata (from the PiMaxer / vidcloud player URL contracts) ----
+  // nexuslearnings player fields:
   videoId?: string;
   subjectId?: string;
   topicId?: string;
@@ -43,6 +43,15 @@ export interface Lecture {
   isLive?: boolean;
   batch_name?: string;
   subject?: string;
+  // vidcloud player fields:
+  batch_id?: string;
+  program_id?: string;
+  typeId?: string;
+  video_url?: string;
+  video_name?: string;
+  video_img?: string;
+  video_type?: string;
+  play_type?: string;
 }
 
 export interface Chapter {
@@ -267,6 +276,14 @@ function apiSubjectsToSubjects(
           isLive: l.isLive,
           batch_name: l.batch_name,
           subject: l.subject,
+          batch_id: l.batch_id,
+          program_id: l.program_id,
+          typeId: l.typeId,
+          video_url: l.video_url,
+          video_name: l.video_name,
+          video_img: l.video_img,
+          video_type: l.video_type,
+          play_type: l.play_type,
         })),
       };
     });
@@ -408,6 +425,14 @@ export async function getSubjectLive(
         isLive: l.isLive,
         batch_name: l.batch_name,
         subject: l.subject,
+        batch_id: l.batch_id,
+        program_id: l.program_id,
+        typeId: l.typeId,
+        video_url: l.video_url,
+        video_name: l.video_name,
+        video_img: l.video_img,
+        video_type: l.video_type,
+        play_type: l.play_type,
       }));
       chapters.push({ id: t.id, name: t.name, lectures });
     }

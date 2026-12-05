@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getBatchLive, getSubjectByIds, type Batch, type Lecture } from "../data/catalog";
-import { buildPlayerUrl } from "../lib/player";
+import { buildVidcloudUrl, buildNexusUrl, buildProxiedVideoUrl } from "../lib/player";
 import { PlayIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
 import { NotFound } from "./NotFound";
@@ -80,15 +80,52 @@ export function Watch() {
   }, [currentIndex]);
 
   const current = flat[active] ?? flat[0];
-  const playerUrl = useMemo(() => {
-    if (!current || !batchId) return null;
-    return buildPlayerUrl({
+
+  // Determine the best player URL for the current lecture.
+  // Priority: vidcloud (has direct video_url) → nexuslearnings → none.
+  const playerConfig = useMemo(() => {
+    if (!current || !batchId || current.lec.type !== "video") return null;
+
+    // Primary: vidcloud player (includes direct video stream URL).
+    const vidcloudUrl = buildVidcloudUrl({
       batchId,
       lecture: current.lec,
       batchTitle: batch?.title,
       subjectName: current.subject,
     });
+    if (vidcloudUrl) {
+      return {
+        kind: "iframe" as const,
+        url: vidcloudUrl,
+        label: "vidcloud player",
+        hasDirectStream: Boolean(current.lec.video_url),
+      };
+    }
+
+    // Fallback: nexuslearnings player.
+    const nexusUrl = buildNexusUrl({
+      batchId,
+      lecture: current.lec,
+      batchTitle: batch?.title,
+      subjectName: current.subject,
+    });
+    if (nexusUrl) {
+      return {
+        kind: "iframe" as const,
+        url: nexusUrl,
+        label: "nexuslearnings player",
+        hasDirectStream: false,
+      };
+    }
+
+    return null;
   }, [current, batchId, batch]);
+
+  // Proxied video URL for native playback (when a direct stream is available).
+  const proxiedVideoUrl = useMemo(() => {
+    if (!current?.lec.video_url) return null;
+    return buildProxiedVideoUrl(current.lec.video_url);
+  }, [current]);
 
   if (state === "loading") {
     return (
@@ -107,8 +144,7 @@ export function Watch() {
     return <NotFound />;
   }
 
-  // Determine if the current lecture is a video with player metadata.
-  const isVideo = current?.lec.type === "video" && playerUrl;
+  const isVideo = current?.lec.type === "video" && playerConfig;
 
   return (
     <DashboardLayout>
@@ -120,10 +156,10 @@ export function Watch() {
         <div className="watch" style={{ marginTop: 16 }}>
           <div>
             <div className="player">
-              {isVideo && playerUrl ? (
+              {isVideo && playerConfig ? (
                 <iframe
                   className="player__iframe"
-                  src={playerUrl}
+                  src={playerConfig.url}
                   title={current.lec.title}
                   allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen"
                   allowFullScreen
@@ -148,13 +184,13 @@ export function Watch() {
             <h1 style={{ fontSize: 24, margin: "18px 0 4px" }}>{current.lec.title}</h1>
             <p style={{ color: "var(--muted)", margin: 0 }}>
               {current.subject} · {current.chapter} · {current.lec.duration}
-              {!isVideo && " · Live video requires API access"}
+              {isVideo && playerConfig ? ` · ${playerConfig.label}` : " · Live video requires API access"}
             </p>
 
-            {/* Lecture thumbnail / faculty image */}
-            {current.lec.image && (
+            {/* Video thumbnail */}
+            {(current.lec.video_img ?? current.lec.image) && (
               <img
-                src={current.lec.image}
+                src={current.lec.video_img ?? current.lec.image}
                 alt=""
                 style={{
                   width: "100%",
@@ -164,6 +200,26 @@ export function Watch() {
                   marginTop: 12,
                 }}
               />
+            )}
+
+            {/* Stream info (for debugging / transparency) */}
+            {proxiedVideoUrl && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "8px 12px",
+                  background: "var(--card-2)",
+                  borderRadius: 8,
+                  fontSize: 12,
+                  color: "var(--muted)",
+                  fontFamily: "monospace",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                📡 Stream: {proxiedVideoUrl}
+              </div>
             )}
 
             {/* Next / previous navigation */}

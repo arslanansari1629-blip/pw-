@@ -1,40 +1,31 @@
 /**
- * Build the PW lecture player URL for a video lecture.
+ * Build video player URLs for lecture playback.
  *
- * The source site serves its video player at:
- *   https://nexuslearnings.ai.studio/pw/player?bid=...&sid=...&vid=...&tid=...
+ * Two player formats are supported:
  *
- * The URL contract (all query parameters observed from a real player link):
- *   bid            = batch ID
- *   sid            = subject ID
- *   vid            = video ID
- *   tid            = topic / chapter ID
- *   subject_slug   = subject slug (e.g. "mathematics-414671")
- *   topic_slug     = topic slug (e.g. "quadratic-equations-959994")
- *   title          = lecture title (URL-encoded)
- *   batchId        = batch ID (duplicate of bid)
- *   subjectId      = subject ID (duplicate of sid)
- *   childId        = video ID (duplicate of vid)
- *   videoId        = video ID (duplicate of vid)
- *   scheduleId     = video ID (duplicate of vid)
- *   topicId        = topic ID (duplicate of tid)
- *   urlType        = "penpencilvdo"
- *   type           = "live"
- *   isLive         = "true"
- *   batch_name     = batch name (URL-encoded)
- *   teacher        = teacher ID
- *   subject        = subject name
- *   faculty_image  = teacher image URL
- *   image          = lecture thumbnail URL
+ * 1. vidcloud.eu.org/play.php — the primary format. Includes the DIRECT
+ *    video stream URL (video_url, a CloudFront MPEG-DASH .mpd manifest).
+ *    This enables native DASH playback through the /api/video/* proxy
+ *    (avoids CloudFront CORS on the browser).
  *
- * The player page is a client-side-rendered SPA that loads the video stream
- * from the PiMaxer API. Embedding it in an iframe gives a fully working
- * video player with controls, DRM, and live-stream support.
+ *    URL contract (all query parameters):
+ *      batch_id, program_id, subject_id, topic_id, video_id, typeId,
+ *      video_url, video_name, video_img, video_type, play_type
+ *
+ * 2. nexuslearnings.ai.studio/pw/player — fallback format (when the API
+ *    returns only the nexuslearnings fields, no direct video_url).
+ *    Embedded as an iframe.
+ *
+ *    URL contract:
+ *      bid, sid, vid, tid, subject_slug, topic_slug, title, batchId,
+ *      subjectId, childId, videoId, scheduleId, topicId, urlType, type,
+ *      isLive, batch_name, teacher, subject, faculty_image, image
  */
 
 import type { Lecture } from "../data/catalog";
 
-const PLAYER_BASE = "https://nexuslearnings.ai.studio/pw/player";
+const VIDCLOUD_BASE = "https://vidcloud.eu.org/play.php";
+const NEXUS_BASE = "https://nexuslearnings.ai.studio/pw/player";
 
 export interface PlayerUrlParams {
   batchId: string;
@@ -43,13 +34,46 @@ export interface PlayerUrlParams {
   subjectName?: string;
 }
 
-/** Build the full player URL for a video lecture. */
-export function buildPlayerUrl({
+/**
+ * Build the vidcloud.eu.org player URL — the primary player format.
+ * Uses the direct video_url (CloudFront DASH .mpd) when available.
+ */
+export function buildVidcloudUrl({
+  batchId,
+  lecture,
+}: PlayerUrlParams): string | null {
+  // Require the direct video stream URL to use the vidcloud player.
+  if (!lecture.video_url) return null;
+
+  const params = new URLSearchParams({
+    batch_id: lecture.batch_id ?? batchId,
+    program_id: lecture.program_id ?? "",
+    subject_id: lecture.subjectId ?? "",
+    topic_id: lecture.topicId ?? "",
+    video_id: lecture.videoId ?? lecture.id,
+    typeId: lecture.typeId ?? "",
+    video_url: lecture.video_url,
+    video_name: lecture.video_name ?? lecture.title,
+    video_img: lecture.video_img ?? lecture.image ?? "",
+    video_type: lecture.video_type ?? "new",
+    play_type: lecture.play_type ?? "Lecture",
+  });
+  return `${VIDCLOUD_BASE}?${params.toString()}`;
+}
+
+/**
+ * Build the nexuslearnings.ai.studio player URL — fallback format.
+ * Used when the API doesn't return a direct video_url.
+ */
+export function buildNexusUrl({
   batchId,
   lecture,
   batchTitle,
   subjectName,
-}: PlayerUrlParams): string {
+}: PlayerUrlParams): string | null {
+  // Only build a nexus URL if we have the minimum required fields.
+  if (!lecture.videoId && !lecture.id) return null;
+
   const vid = lecture.videoId ?? lecture.id;
   const sid = lecture.subjectId ?? "";
   const tid = lecture.topicId ?? "";
@@ -76,7 +100,25 @@ export function buildPlayerUrl({
     faculty_image: lecture.faculty_image ?? "",
     image: lecture.image ?? "",
   });
-  return `${PLAYER_BASE}?${params.toString()}`;
+  return `${NEXUS_BASE}?${params.toString()}`;
+}
+
+/**
+ * Build the proxied video stream URL for native DASH playback.
+ * The browser fetches /api/video/* which the Cloudflare Worker forwards
+ * to the CloudFront .mpd URL server-side, bypassing CloudFront CORS.
+ *
+ * The proxy preserves the path suffix (e.g. master.mpd → /api/video/master.mpd)
+ * and forwards all query params so DASH segment requests work correctly.
+ */
+export function buildProxiedVideoUrl(videoUrl: string): string {
+  try {
+    const u = new URL(videoUrl);
+    // Replace the origin with our same-origin proxy path, keeping path + query.
+    return `/api/video${u.pathname}${u.search}`;
+  } catch {
+    return videoUrl;
+  }
 }
 
 /** Simple slugify for fallback when the API doesn't provide a slug. */

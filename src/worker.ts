@@ -1,18 +1,18 @@
 /**
  * Cloudflare Worker entry for the EduVibe clone.
  *
- * Serves two roles:
+ * Serves three roles:
  *   1. API proxy — forwards /api/pimaxer/* requests to the PiMaxer API
  *      (https://api.pimaxer.in/v2/*) server-side from Cloudflare's edge.
- *      This sidesteps browser CORS restrictions and reaches the API from
- *      Cloudflare's network, which may be able to connect when other
- *      networks cannot.
- *   2. Static SPA assets — everything else is served from the built
- *      dist/ output via the ASSETS binding, with index.html fallback for
- *      client-side routing.
+ *   2. Video stream proxy — forwards /api/video/* requests to the CloudFront
+ *      video CDN (the .mpd manifest and DASH segments). This bypasses
+ *      CloudFront CORS restrictions on the browser, enabling native DASH
+ *      playback. Streams are forwarded with streaming response bodies.
+ *   3. Static SPA assets — everything else is served from the built
+ *      dist/ output, with index.html fallback for client-side routing.
  *
- * The browser always calls the same-origin /api/pimaxer/* path, so no
- * cross-origin requests are made and no CORS preflight is needed.
+ * The browser always calls same-origin /api/* paths, so no cross-origin
+ * requests are made and no CORS preflight is needed.
  */
 
 const PIMEXER_BASE = "https://api.pimaxer.in/v2";
@@ -48,17 +48,74 @@ async function proxyToPimaxer(request: Request): Promise<Response> {
   const upstream = await fetch(upstreamUrl, {
     method: "GET",
     headers: { Accept: "application/json" },
-    // Cloudflare Workers fetch respects redirects automatically.
     redirect: "follow",
   });
 
-  // Forward the response body and content type.
   const body = await upstream.text();
   const headers = new Headers(CORS_HEADERS);
   const contentType = upstream.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
 
   return new Response(body, {
+    status: upstream.status,
+    headers,
+  });
+}
+
+/**
+ * Proxy a video stream request to the CloudFront CDN.
+ *
+ * Unlike the API proxy (which buffers JSON as text), this streams the
+ * response body so DASH manifests (.mpd) and media segments (.ts, .m4s)
+ * are forwarded efficiently without buffering the entire file.
+ *
+ * Forwarded headers: content-type, content-length, accept-ranges,
+ * etag, last-modified, cache-control — all needed for range requests
+ * and caching during video playback.
+ */
+async function proxyToVideo(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  // The browser requests /api/video/<cloudfront-path>. The actual upstream
+  // URL is the video_url from the API (e.g. https://d1d34p8vz63oiq.cloudfront.net/.../master.mpd).
+  // We reconstruct the upstream URL by stripping /api/video and prepending
+  // the known CloudFront base. However, since the video_url can vary per
+  // lecture, the client includes the full upstream URL as a query param
+  // (?u=<encoded upstream URL>) when the path doesn't map directly.
+  //
+  // Simpler approach: the client sends the full upstream URL as ?u= param.
+  const upstreamUrl = url.searchParams.get("u");
+  if (!upstreamUrl) {
+    return corsResponse(400, JSON.stringify({ error: "missing_upstream_url" }));
+  }
+
+  const upstream = await fetch(upstreamUrl, {
+    method: "GET",
+    // Forward range headers for seeking support.
+    headers: {
+      Accept: "*/*",
+      Range: request.headers.get("Range") ?? "",
+    },
+    redirect: "follow",
+  });
+
+  // Build response headers — forward CORS plus video-relevant headers.
+  const headers = new Headers(CORS_HEADERS);
+  const forwardHeaders = [
+    "content-type",
+    "content-length",
+    "content-range",
+    "accept-ranges",
+    "etag",
+    "last-modified",
+    "cache-control",
+  ];
+  for (const h of forwardHeaders) {
+    const v = upstream.headers.get(h);
+    if (v) headers.set(h, v);
+  }
+
+  // Stream the body directly — no buffering.
+  return new Response(upstream.body, {
     status: upstream.status,
     headers,
   });
@@ -85,6 +142,24 @@ export default {
           JSON.stringify({
             error: "pimaxer_unreachable",
             message: err?.message ?? "Upstream API request failed",
+          })
+        );
+      }
+    }
+
+    // --- Video stream proxy -------------------------------------------------
+    // Forward video stream requests (DASH .mpd manifests and media segments)
+    // to the CloudFront CDN. The upstream URL is passed as ?u= param by the
+    // client. Streams the response body for efficient playback.
+    if (url.pathname.startsWith("/api/video/")) {
+      try {
+        return await proxyToVideo(request);
+      } catch (err: any) {
+        return corsResponse(
+          502,
+          JSON.stringify({
+            error: "video_unreachable",
+            message: err?.message ?? "Upstream video request failed",
           })
         );
       }

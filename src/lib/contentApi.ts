@@ -72,9 +72,15 @@ export interface ApiLecture {
   contentType: "video" | "notes" | "dpp" | "test";
   isDone?: boolean;
 
-  // ---- Video player metadata (from the PiMaxer player URL contract) ----
-  // These fields are present on video lectures and are required to build
-  // the player URL: /pw/player?bid=&sid=&vid=&tid=&subject_slug=&...
+  // ---- Video player metadata (from the PiMaxer / vidcloud player URL contracts) ----
+  // Two player URL formats are supported:
+  //   1. nexuslearnings.ai.studio/pw/player?bid=&sid=&vid=&tid=&...
+  //   2. vidcloud.eu.org/play.php?batch_id=&subject_id=&topic_id=&video_id=&video_url=&...
+  // The vidcloud format also carries the DIRECT video stream URL (video_url,
+  // a CloudFront MPEG-DASH .mpd manifest) which enables native playback via
+  // the /api/video/* proxy (avoids CloudFront CORS).
+  //
+  // nexuslearnings fields:
   videoId?: string;
   subjectId?: string;
   topicId?: string;
@@ -88,6 +94,15 @@ export interface ApiLecture {
   isLive?: boolean;
   batch_name?: string;
   subject?: string;
+  // vidcloud fields:
+  batch_id?: string;
+  program_id?: string;
+  typeId?: string;
+  video_url?: string;      // direct CloudFront DASH .mpd URL
+  video_name?: string;
+  video_img?: string;
+  video_type?: string;     // "new"
+  play_type?: string;      // "Lecture"
 }
 
 // ---- Fetch helpers ---------------------------------------------------------
@@ -189,7 +204,7 @@ export async function fetchTopicLectures(
         contentType: type,
         isDone: Boolean(l.isDone ?? l.done ?? l.completed ?? false),
         // Video player metadata — pass through every field the API returns
-        // so the Watch page can build a working player URL.
+        // so the Watch page can build a working player URL / proxy stream.
         videoId: l.videoId ?? l.childId ?? l.scheduleId ?? l.id ?? undefined,
         subjectId: l.subjectId ?? l.sid ?? l.subject_id ?? undefined,
         topicId: l.topicId ?? l.tid ?? l.topic_id ?? undefined,
@@ -203,6 +218,15 @@ export async function fetchTopicLectures(
         isLive: l.isLive ?? l.is_live ?? undefined,
         batch_name: l.batch_name ?? l.batchName ?? undefined,
         subject: l.subject ?? undefined,
+        // vidcloud player fields
+        batch_id: l.batch_id ?? l.batchId ?? l.bid ?? undefined,
+        program_id: l.program_id ?? l.programId ?? undefined,
+        typeId: l.typeId ?? l.type_id ?? undefined,
+        video_url: l.video_url ?? l.videoUrl ?? undefined,
+        video_name: l.video_name ?? l.videoName ?? l.title ?? undefined,
+        video_img: l.video_img ?? l.videoImg ?? undefined,
+        video_type: l.video_type ?? l.videoType ?? undefined,
+        play_type: l.play_type ?? l.playType ?? undefined,
       };
     }).filter((l) => l.id);
   } catch {
