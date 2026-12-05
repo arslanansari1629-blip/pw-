@@ -12,7 +12,7 @@ export const INDEX_HTML = `<!doctype html>
       content="EduVibe — Live Batches, Notes, DPPs & Test Series for JEE, NEET, UPSC, GATE and school boards."
     />
     <title>EduVibe | Live Batches, Notes, DPPs & Test Series</title>
-    <script type="module" crossorigin src="/assets/index-BCgUoPQl.js"></script>
+    <script type="module" crossorigin src="/assets/index-BhdKN6qU.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-D_S1sNdy.css">
   </head>
   <body>

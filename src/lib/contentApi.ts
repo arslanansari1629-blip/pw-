@@ -110,9 +110,32 @@ async function fetchJson<T>(url: string, timeoutMs = 10000): Promise<T> {
       headers: { Accept: "application/json" },
     });
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-    return (await res.json()) as T;
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      // Non-JSON response (e.g., HTML WAF page, plain text).
+      throw new Error(`Non-JSON response from ${url} (content-type: ${res.headers.get("content-type") ?? "unknown"})`);
+    }
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch a raw response from the vidcloud proxy with debug info.
+ * Returns the response text and status, including upstream debug headers.
+ * Used for diagnostics — not for normal content fetching.
+ */
+export async function fetchVidcloudDiagnostics(): Promise<Record<string, any> | null> {
+  try {
+    const res = await fetch(`${VIDCLOUD_API_BASE}/_diagnose`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`Diagnostics HTTP ${res.status}`);
+    return (await res.json()) as Record<string, any>;
+  } catch (err: any) {
+    return { error: err?.message ?? "Diagnostics fetch failed" };
   }
 }
 
