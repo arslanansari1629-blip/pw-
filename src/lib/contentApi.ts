@@ -350,7 +350,8 @@ export async function fetchVidcloudBatchContent(
 ): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // ---- Stage 1: Try many batch endpoint patterns -------------------------
+  // ---- Stage 1: Try MANY batch endpoint patterns (derived from SPA routes) ----
+  // The vidcloud SPA uses #BatchDetails/batch/{id} — the API likely mirrors this.
   const batchEndpoints = [
     `${VIDCLOUD_API_BASE}/batch/${batchId}`,
     `${VIDCLOUD_API_BASE}/batches/${batchId}`,
@@ -361,6 +362,12 @@ export async function fetchVidcloudBatchContent(
     `${VIDCLOUD_API_BASE}/batch/${batchId}/subjects`,
     `${VIDCLOUD_API_BASE}/batch/${batchId}/content`,
     `${VIDCLOUD_API_BASE}/batch/${batchId}/all`,
+    `${VIDCLOUD_API_BASE}/batch/${batchId}/lessons`,
+    `${VIDCLOUD_API_BASE}/batches/${batchId}/subjects`,
+    `${VIDCLOUD_API_BASE}/batch?batch_id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/batches?id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/_batches/${batchId}`,
+    `${VIDCLOUD_API_BASE}/batch/${batchId}/data`,
   ];
 
   let rawData: any = null;
@@ -438,7 +445,7 @@ async function fetchVidcloudMultiStage(
   const lectures: Record<string, ApiLecture[]> = {};
 
   for (const subj of subjects) {
-    // Try topic endpoints for this subject.
+    // Try topic endpoints for this subject (derived from #lessons route).
     const topicEndpoints = [
       `${VIDCLOUD_API_BASE}/subject/${subj.id}/topics`,
       `${VIDCLOUD_API_BASE}/subjects/${subj.id}/topics`,
@@ -447,6 +454,9 @@ async function fetchVidcloudMultiStage(
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/topics`,
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/chapters`,
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subjects/${subj.id}/topics`,
+      `${VIDCLOUD_API_BASE}/subject/${subj.id}/lessons`,
+      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/lessons`,
+      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}`,
     ];
 
     let rawData: any = null;
@@ -470,16 +480,20 @@ async function fetchVidcloudMultiStage(
     topics[subj.id] = ts;
 
     for (const t of ts) {
-      // Try lecture endpoints for this topic.
+      // Try lecture endpoints for this topic (derived from #content route).
       const lectureEndpoints = [
         `${VIDCLOUD_API_BASE}/topic/${t.id}/lectures`,
         `${VIDCLOUD_API_BASE}/topics/${t.id}/lectures`,
         `${VIDCLOUD_API_BASE}/topic/${t.id}/videos`,
         `${VIDCLOUD_API_BASE}/topic/${t.id}`,
+        `${VIDCLOUD_API_BASE}/topics/${t.id}`,
         `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/topic/${t.id}/lectures`,
         `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/topic/${t.id}/videos`,
         `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/content?tag=${encodeURIComponent(t.id)}`,
         `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/content?topicId=${encodeURIComponent(t.id)}`,
+        `${VIDCLOUD_API_BASE}/subject/${subj.id}/topic/${t.id}/lectures`,
+        `${VIDCLOUD_API_BASE}/subject/${subj.id}/topic/${t.id}/videos`,
+        `${VIDCLOUD_API_BASE}/subject/${subj.id}/content?tag=${encodeURIComponent(t.id)}`,
       ];
 
       let rawLectures: any[] = [];
@@ -518,7 +532,7 @@ export async function fetchVidcloudSubjectContent(
 ): Promise<{ topics: ApiTopic[]; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // Fetch topics for this subject.
+  // Fetch topics for this subject (derived from #lessons route).
   const topicEndpoints = [
     `${VIDCLOUD_API_BASE}/subject/${subjectId}/topics`,
     `${VIDCLOUD_API_BASE}/subjects/${subjectId}/topics`,
@@ -527,6 +541,8 @@ export async function fetchVidcloudSubjectContent(
     `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/topics`,
     `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/chapters`,
     `${VIDCLOUD_API_BASE}/batch/${batchId}/subjects/${subjectId}/topics`,
+    `${VIDCLOUD_API_BASE}/subject/${subjectId}/lessons`,
+    `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/lessons`,
     `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}`,
   ];
 
@@ -556,10 +572,14 @@ export async function fetchVidcloudSubjectContent(
       `${VIDCLOUD_API_BASE}/topics/${t.id}/lectures`,
       `${VIDCLOUD_API_BASE}/topic/${t.id}/videos`,
       `${VIDCLOUD_API_BASE}/topic/${t.id}`,
+      `${VIDCLOUD_API_BASE}/topics/${t.id}`,
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/topic/${t.id}/lectures`,
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/topic/${t.id}/videos`,
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/content?tag=${encodeURIComponent(t.id)}`,
       `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/content?topicId=${encodeURIComponent(t.id)}`,
+      `${VIDCLOUD_API_BASE}/subject/${subjectId}/topic/${t.id}/lectures`,
+      `${VIDCLOUD_API_BASE}/subject/${subjectId}/topic/${t.id}/videos`,
+      `${VIDCLOUD_API_BASE}/subject/${subjectId}/content?tag=${encodeURIComponent(t.id)}`,
     ];
 
     let rawLectures: any[] = [];
