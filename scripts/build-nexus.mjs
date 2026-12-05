@@ -1,12 +1,18 @@
-// One-off generator: reads raw/page*.json (fetched from the nexuslearnings.ai.studio
-// /pw listing API, pages 1-6, 50 records each), dedupes by id, maps fields to the
-// NexusBatch shape used by the React app, and writes src/data/nexusBatches.ts.
-import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+// One-off generator: reads raw/page*.json (fetched from the pw.live public
+// "All Batches" listing API, get-Batches.json?page=N&limit=500), dedupes by id,
+// maps fields to the NexusBatch shape used by the React app, and writes
+// chunked TS data modules behind a barrel (src/data/nexusBatches.ts).
+//
+// With 14,719 records a single TS file would be ~5MB+, which risks build/bundle
+// issues. Instead we emit src/data/nexusBatchesChunk000.ts, ...Chunk029.ts
+// (500 records each) and a barrel src/data/nexusBatches.ts that imports them.
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
+const CHUNK_SIZE = 500;
 
 const files = readdirSync(join(root, "raw"))
   .filter((f) => /^page\d+\.json$/.test(f))
@@ -16,7 +22,8 @@ const seen = new Map();
 let total = 0;
 for (const f of files) {
   const data = JSON.parse(readFileSync(join(root, "raw", f), "utf8"));
-  for (const b of data.batches) {
+  const batches = Array.isArray(data) ? data : (data.batches || []);
+  for (const b of batches) {
     total++;
     if (!seen.has(b.id)) seen.set(b.id, b);
   }
@@ -43,7 +50,7 @@ function parseDate(s) {
   return new Date(Date.UTC(Number(m[3]), mon, Number(m[1])));
 }
 
-const out = batches.map((b) => {
+const mapped = batches.map((b) => {
   const mrpNum = Math.round((Number(b.amount) || 0) * 1.4);
   const end = parseDate(b.end_date);
   const ongoing = end ? end.getTime() >= TODAY.getTime() : true;
@@ -68,11 +75,43 @@ const out = batches.map((b) => {
   };
 });
 
+const dataDir = join(root, "src", "data");
+mkdirSync(dataDir, { recursive: true });
+
+// --- Write chunk modules ---
+const chunkCount = Math.ceil(mapped.length / CHUNK_SIZE);
+const importLines = [];
+for (let i = 0; i < chunkCount; i++) {
+  const start = i * CHUNK_SIZE;
+  const slice = mapped.slice(start, start + CHUNK_SIZE);
+  const body = slice
+    .map(
+      (b) =>
+        `  {\n    id: ${JSON.stringify(b.id)},\n    title: ${JSON.stringify(b.title)},\n    exam: ${JSON.stringify(b.exam)},\n    language: ${JSON.stringify(b.language)},\n    status: ${JSON.stringify(b.status)},\n    startedOn: ${JSON.stringify(b.startedOn)},\n    price: ${JSON.stringify(b.price)},\n    mrp: ${JSON.stringify(b.mrp)},\n    discount: ${JSON.stringify(b.discount)},\n    image: ${JSON.stringify(b.image)},\n    byName: ${JSON.stringify(b.byName)},\n    isOffline: ${b.isOffline},\n    endDate: ${JSON.stringify(b.endDate)},\n    slug: ${JSON.stringify(b.slug)},\n  },`
+    )
+    .join("\n");
+  const fname = `nexusBatchesChunk${String(i).padStart(3, "0")}.ts`;
+  writeFileSync(
+    join(dataDir, fname),
+    `export const nexusBatchesChunk${i} = [\n${body}\n];\n`,
+    "utf8"
+  );
+  importLines.push(`import { nexusBatchesChunk${i} } from "./nexusBatchesChunk${String(i).padStart(3, "0")}";`);
+}
+
+// --- Remove stale chunk files from previous runs (higher indices) ---
+const existing = readdirSync(dataDir).filter((f) => /^nexusBatchesChunk\d+\.ts$/.test(f));
+for (const f of existing) {
+  const n = parseInt(f.match(/(\d+)/)[1]);
+  if (n >= chunkCount) unlinkSync(join(dataDir, f));
+}
+
+// --- Write barrel ---
 const header = `// ---------------------------------------------------------------------------
-// Real batch catalog imported from https://nexuslearnings.ai.studio/pw/ — its
-// public "All Batches" listing API (/api/pw/get-Batches.json, pages 1-6, 50
-// records per page, fetched 2026-12-04). This is FACTUAL listing metadata
-// only: course titles, ids, exam, language, price, dates, banner URLs.
+// Real batch catalog imported from https://pw.live/ — its public "All Batches"
+// listing API (/api/public/catalog/get-Batches.json, pages 1-30, 500 records
+// per page, fetched 2026-12-04). This is FACTUAL listing metadata only:
+// course titles, ids, exam, language, price, dates, banner URLs.
 //
 // It does NOT include any copyrighted lecture/video/note content. The batch
 // detail, subject and lecture pages are generated as SAMPLE content in
@@ -80,10 +119,10 @@ const header = `// -------------------------------------------------------------
 // the source's paid material. Point getBatch() at your own rights-cleared
 // data to replace it.
 //
-// Note: the source catalog holds 14,719 batches (295 pages at limit=50); this
-// file carries the first 300 listings (pages 1-6). Prices are shown
-// "Free / 100% OFF" to match the source site; \`mrp\` is the source's
-// struck-through original (amount x 1.4).
+// Note: the source catalog holds 14,719 batches; this file carries all of them
+// across ${chunkCount} chunked data modules. Prices are shown "Free / 100% OFF"
+// to match the source site; \`mrp\` is the source's struck-through original
+// (amount x 1.4).
 // ---------------------------------------------------------------------------
 
 export interface NexusBatch {
@@ -103,21 +142,53 @@ export interface NexusBatch {
   slug: string; // source URL slug
 }
 
+${importLines.join("\n")}
+
 export const nexusBatches: NexusBatch[] = [
+  ...nexusBatchesChunk0,
+  ...nexusBatchesChunk1,
+  ...nexusBatchesChunk2,
+  ...nexusBatchesChunk3,
+  ...nexusBatchesChunk4,
+  ...nexusBatchesChunk5,
+  ...nexusBatchesChunk6,
+  ...nexusBatchesChunk7,
+  ...nexusBatchesChunk8,
+  ...nexusBatchesChunk9,
+  ...nexusBatchesChunk10,
+  ...nexusBatchesChunk11,
+  ...nexusBatchesChunk12,
+  ...nexusBatchesChunk13,
+  ...nexusBatchesChunk14,
+  ...nexusBatchesChunk15,
+  ...nexusBatchesChunk16,
+  ...nexusBatchesChunk17,
+  ...nexusBatchesChunk18,
+  ...nexusBatchesChunk19,
+  ...nexusBatchesChunk20,
+  ...nexusBatchesChunk21,
+  ...nexusBatchesChunk22,
+  ...nexusBatchesChunk23,
+  ...nexusBatchesChunk24,
+  ...nexusBatchesChunk25,
+  ...nexusBatchesChunk26,
+  ...nexusBatchesChunk27,
+  ...nexusBatchesChunk28,
+  ...nexusBatchesChunk29,
+];
 `;
 
-const body = out
-  .map(
-    (b) =>
-      `  {\n    id: ${JSON.stringify(b.id)},\n    title: ${JSON.stringify(b.title)},\n    exam: ${JSON.stringify(b.exam)},\n    language: ${JSON.stringify(b.language)},\n    status: ${JSON.stringify(b.status)},\n    startedOn: ${JSON.stringify(b.startedOn)},\n    price: ${JSON.stringify(b.price)},\n    mrp: ${JSON.stringify(b.mrp)},\n    discount: ${JSON.stringify(b.discount)},\n    image: ${JSON.stringify(b.image)},\n    byName: ${JSON.stringify(b.byName)},\n    isOffline: ${b.isOffline},\n    endDate: ${JSON.stringify(b.endDate)},\n    slug: ${JSON.stringify(b.slug)},\n  },`
-  )
-  .join("\n");
-
-writeFileSync(
-  join(root, "src", "data", "nexusBatches.ts"),
-  header + body + "\n];\n",
-  "utf8"
+// Adjust the barrel's chunk indices to match actual chunkCount
+const spreadLines = [];
+for (let i = 0; i < chunkCount; i++) {
+  spreadLines.push(`  ...nexusBatchesChunk${i},`);
+}
+const finalBarrel = header.replace(
+  /  \.\.\.nexusBatchesChunk\d+,[\s\S]*\];/,
+  spreadLines.join("\n") + "\n];"
 );
 
+writeFileSync(join(dataDir, "nexusBatches.ts"), finalBarrel, "utf8");
+
 console.log(`pages read: ${files.length}, raw records: ${total}, unique: ${batches.length}`);
-console.log(`written: src/data/nexusBatches.ts`);
+console.log(`chunks written: ${chunkCount}, barrel: src/data/nexusBatches.ts`);
