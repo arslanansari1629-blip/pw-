@@ -1,39 +1,38 @@
 // ---------------------------------------------------------------------------
 // Live content API client for the EduVibe clone.
 //
-// Fetches REAL batch content (subjects → chapters → lectures) from the
-// PiMaxer API gateway that powers the source site:
+// Fetches REAL batch content (subjects → chapters → lectures) from two API
+// sources, tried in order:
 //
-//   GET /v2/batches/{batchId}/details
-//       → list of subjects with their id, name, lecture & chapter counts
+//   1. Vidcloud API (https://vidcloud.eu.org/api/*) — preferred. Returns
+//      subjects → topics → lectures with DIRECT video stream URLs (video_url,
+//      CloudFront DASH .mpd manifests) for native playback. Accessed via the
+//      /api/vidcloud/* proxy which handles token generation and auth headers.
 //
-//   GET /v2/batches/{batchId}/subject/{subjectId}/topics
-//       → chapter/topic tree for a subject
+//   2. PiMaxer API (https://api.pimaxer.in/v2/*) — fallback. Same content
+//      tree but without direct video URLs.
+//      GET /v2/batches/{batchId}/details          → subjects list
+//      GET /v2/batches/{batchId}/subject/{sid}/topics    → chapters
+//      GET /v2/batches/{batchId}/subject/{sid}/content?tag={tid}  → lectures
 //
-//   GET /v2/batches/{batchId}/subject/{subjectId}/content
-//       ?page=1&contentType=Videos&tag={topicId}
-//       → lecture list for a chapter/topic
+// When both APIs are unavailable, every call falls back to the deterministic
+// sample generators in catalog.ts so the site stays fully functional.
+// When an API IS reachable, real content is shown for every batch.
 //
-// When the API is unavailable (e.g. 525 SSL outage, network error), every
-// call falls back to the deterministic sample generators in catalog.ts so the
-// site stays fully functional.  When the API IS reachable, real content is
-// shown for every batch — no sample data is mixed in.
-//
-// Requests go through the same-origin /api/pimaxer/* proxy path, served by
-// the Cloudflare Worker (src/worker.ts). The Worker forwards each request
-// to https://api.pimaxer.in/v2/* server-side from Cloudflare's edge, which
-// avoids browser CORS restrictions and can reach the API from Cloudflare's
-// network even when the browser's direct connection would fail.
-//
-// The proxy base path is configurable via VITE_PIMEXER_API (defaults to
-// /api/pimaxer).  Set it at build time or override at runtime.
+// All requests go through same-origin proxy paths served by the Cloudflare
+// Worker (src/worker.ts): /api/vidcloud/* and /api/pimaxer/*. The Worker
+// runs server-side from Cloudflare's edge, avoiding browser CORS and
+// reaching APIs that block direct browser/sandbox access.
 // ---------------------------------------------------------------------------
 
-// The browser calls the same-origin /api/pimaxer/* proxy path, which the
-// Cloudflare Worker (src/worker.ts) forwards to https://api.pimaxer.in/v2/*
-// server-side from Cloudflare's edge. This avoids browser CORS issues and
-// reaches the API from Cloudflare's network path.
+// The browser calls same-origin proxy paths served by the Cloudflare Worker
+// (src/worker.ts):
+//   /api/pimaxer/*  → https://api.pimaxer.in/v2/*  (PiMaxer API)
+//   /api/vidcloud/* → https://vidcloud.eu.org/api/* (Vidcloud API, with auth)
+// Both run server-side from Cloudflare's edge, avoiding browser CORS and
+// reaching APIs that block direct browser/sandbox access.
 const DEFAULT_API_BASE = "/api/pimaxer";
+const VIDCLOUD_API_BASE = "/api/vidcloud";
 
 export function getApiBase(): string {
   // Vite injects import.meta.env.VITE_* at build time.
@@ -235,14 +234,153 @@ export async function fetchTopicLectures(
 }
 
 /**
+ * Fetch the full content tree for a batch from the VIDCLOUD API.
+ *
+ * The vidcloud API (https://vidcloud.eu.org/api/) is accessed through the
+ * /api/vidcloud/* proxy in the Cloudflare Worker, which handles token
+ * generation and auth headers server-side.
+ *
+ * The vidcloud API may return batch content in a different shape than the
+ * PiMaxer API. This function tries common endpoint patterns and normalizes
+ * the response to the same { subjects, topics, lectures } structure.
+ *
+ * Returns null on any failure (caller falls back to PiMaxer or sample).
+ */
+export async function fetchVidcloudBatchContent(
+  batchId: string
+): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
+  if (!getLiveEnabled()) return null;
+
+  // Try common vidcloud API endpoint patterns for batch details.
+  const endpoints = [
+    `${VIDCLOUD_API_BASE}/batch/${batchId}`,
+    `${VIDCLOUD_API_BASE}/batches/${batchId}`,
+    `${VIDCLOUD_API_BASE}/batch?id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/_batch/${batchId}`,
+  ];
+
+  let data: any = null;
+  for (const url of endpoints) {
+    try {
+      const raw = await fetchJson<any>(url, 8000);
+      if (raw && !isEmptyResponse(raw)) {
+        data = raw;
+        break;
+      }
+    } catch {
+      // Try next endpoint pattern.
+    }
+  }
+  if (!data) return null;
+
+  // Normalise the vidcloud response shape.
+  // The vidcloud API may return: { data: { subjects: [...] } } or
+  // { batch: { subjects: [...] } } or a bare array of subjects.
+  const root = Array.isArray(data) ? data : data?.data ?? data?.batch ?? data?.result ?? data;
+  const rawSubjects: any[] = Array.isArray(root)
+    ? root
+    : root?.subjects ?? root?.data?.subjects ?? [];
+  if (!rawSubjects || rawSubjects.length === 0) return null;
+
+  const subjects: ApiSubject[] = rawSubjects.map((s) => ({
+    id: String(s.id ?? s.subjectId ?? s.sid ?? s._id ?? ""),
+    name: String(s.name ?? s.title ?? "Subject"),
+    lectureCount: Number(s.lectureCount ?? s.lectures ?? s.lecture ?? 0),
+    chapterCount: Number(s.chapterCount ?? s.chapters ?? s.chapter ?? 0),
+    icon: s.icon ?? s.thumbnail ?? undefined,
+  })).filter((s) => s.id);
+  if (subjects.length === 0) return null;
+
+  const topics: Record<string, ApiTopic[]> = {};
+  const lectures: Record<string, ApiLecture[]> = {};
+
+  for (const subj of subjects) {
+    // Find the raw subject object to extract its topics/chapters.
+    const rawSubj = rawSubjects.find(
+      (s) => String(s.id ?? s.subjectId ?? s.sid ?? s._id) === subj.id
+    );
+    const rawTopics: any[] = rawSubj?.topics ?? rawSubj?.chapters ?? rawSubj?.data?.topics ?? [];
+    const ts: ApiTopic[] = rawTopics.map((t, i) => ({
+      id: String(t.id ?? t.topicId ?? t.tid ?? t._id ?? `${subj.id}-t${i}`),
+      name: String(t.name ?? t.title ?? `Chapter ${i + 1}`),
+      lectureCount: t.lectureCount ?? t.lectures ?? undefined,
+      order: t.order ?? i,
+    }));
+    if (ts.length > 0) topics[subj.id] = ts;
+
+    for (const t of ts) {
+      // Find the raw topic object to extract its lectures.
+      const rawTopic = rawTopics.find(
+        (rt) => String(rt.id ?? rt.topicId ?? rt.tid ?? rt._id) === t.id
+      );
+      const rawLectures: any[] = rawTopic?.lectures ?? rawTopic?.videos ?? rawTopic?.data?.lectures ?? [];
+      const ls: ApiLecture[] = rawLectures.map((l) => normalizeLecture(l));
+      if (ls.length > 0) lectures[`${subj.id}__${t.id}`] = ls;
+    }
+  }
+
+  return { subjects, topics, lectures };
+}
+
+/** Helper: check if an API response is effectively empty. */
+function isEmptyResponse(data: any): boolean {
+  if (!data) return true;
+  if (Array.isArray(data)) return data.length === 0;
+  return !data?.subjects && !data?.data && !data?.batch && !data?.result;
+}
+
+/** Helper: normalise a raw lecture object to ApiLecture. */
+function normalizeLecture(l: any): ApiLecture {
+  const ct = String(l.contentType ?? l.type ?? l.content_type ?? "video").toLowerCase();
+  const type: ApiLecture["contentType"] =
+    ct === "notes" ? "notes" : ct === "dpp" || ct === "dppnotes" ? "dpp" : ct === "test" ? "test" : "video";
+  return {
+    id: String(l.id ?? l.lectureId ?? l.videoId ?? l._id ?? ""),
+    title: String(l.title ?? l.name ?? l.lectureTitle ?? l.video_name ?? "Lecture"),
+    duration: String(l.duration ?? l.time ?? l.durationText ?? ""),
+    contentType: type,
+    isDone: Boolean(l.isDone ?? l.done ?? l.completed ?? false),
+    videoId: l.videoId ?? l.childId ?? l.scheduleId ?? l.id ?? undefined,
+    subjectId: l.subjectId ?? l.sid ?? l.subject_id ?? undefined,
+    topicId: l.topicId ?? l.tid ?? l.topic_id ?? undefined,
+    subject_slug: l.subject_slug ?? l.subjectSlug ?? undefined,
+    topic_slug: l.topic_slug ?? l.topicSlug ?? undefined,
+    teacher: l.teacher ?? l.faculty ?? undefined,
+    faculty_image: l.faculty_image ?? l.facultyImage ?? l.teacherImage ?? undefined,
+    image: l.image ?? l.thumbnail ?? l.thumbnailImage ?? l.video_img ?? undefined,
+    urlType: l.urlType ?? l.url_type ?? undefined,
+    lecture_type: l.type ?? l.lecture_type ?? l.lectureType ?? undefined,
+    isLive: l.isLive ?? l.is_live ?? undefined,
+    batch_name: l.batch_name ?? l.batchName ?? undefined,
+    subject: l.subject ?? undefined,
+    batch_id: l.batch_id ?? l.batchId ?? l.bid ?? undefined,
+    program_id: l.program_id ?? l.programId ?? undefined,
+    typeId: l.typeId ?? l.type_id ?? undefined,
+    video_url: l.video_url ?? l.videoUrl ?? undefined,
+    video_name: l.video_name ?? l.videoName ?? undefined,
+    video_img: l.video_img ?? l.videoImg ?? undefined,
+    video_type: l.video_type ?? l.videoType ?? undefined,
+    play_type: l.play_type ?? l.playType ?? undefined,
+  };
+}
+
+/**
  * Fetch the full content tree for a batch: subjects → chapters → lectures.
- * All three levels are fetched live.  Returns null if ANY level fails (the
- * caller then falls back to sample content for the entire batch).
+ * Tries the vidcloud API first (preferred — has direct video URLs), then
+ * falls back to the PiMaxer API. Returns null if both fail.
  */
 export async function fetchFullBatchContent(
   batchId: string
 ): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
+
+  // Try vidcloud API first — it has direct video stream URLs.
+  const vidcloudContent = await fetchVidcloudBatchContent(batchId);
+  if (vidcloudContent && vidcloudContent.subjects.length > 0) {
+    return vidcloudContent;
+  }
+
+  // Fall back to PiMaxer API.
   const subjects = await fetchBatchSubjects(batchId);
   if (!subjects || subjects.length === 0) return null;
 
@@ -261,18 +399,35 @@ export async function fetchFullBatchContent(
   return { subjects, topics, lectures };
 }
 
-/** Quick health check — returns true if the API is reachable. */
+/** Quick health check — returns true if either API is reachable. */
 export async function isApiOnline(): Promise<boolean> {
   if (!getLiveEnabled()) return false;
+
+  // Check vidcloud API first (preferred source).
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(`${VIDCLOUD_API_BASE}/_token`, {
+        signal: ctrl.signal,
+        headers: { Accept: "application/json" },
+      });
+      if (res.status < 500) return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // vidcloud unreachable — try PiMaxer.
+  }
+
+  // Check PiMaxer API.
   try {
     const base = getApiBase();
     const url = `${base}/batches/000000000000000000000000/details`;
-    // We expect a 404 (batch not found) but that means the API IS reachable.
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
       const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: "application/json" } });
-      // Any HTTP response (even 404) means the API host is up.
       return res.status < 500;
     } finally {
       clearTimeout(timer);
