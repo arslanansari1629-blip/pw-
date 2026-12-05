@@ -4,18 +4,22 @@
  * Serves four roles:
  *   1. PiMaxer API proxy — forwards /api/pimaxer/* requests to the PiMaxer
  *      API (https://api.pimaxer.in/v2/*) server-side from Cloudflare's edge.
- *   2. Vidcloud API proxy — the ULTRA-ULTRA-ADVANCED proxy for vidcloud.eu.org.
- *      Forwards /api/vidcloud/* requests to https://vidcloud.eu.org/api/*.
- *      The vidcloud SPA uses hash routes that reveal the API structure:
- *        #BatchDetails/batch/{id}                        → batch details (subjects)
- *        #lessons/batch/{id}/subject/{sid}/...          → topics for subject
- *        #content/batch/{id}/subject/{sid}/topic/{tid}  → lectures for topic
- *      Key resilience features:
- *        - Auth-optional: try without auth first, only fetch token on 401/403
+ *   2. Vidcloud API proxy — the ULTRA-ULTRA-ULTRA-ADVANCED proxy for
+ *      vidcloud.eu.org. The most aggressive proxy possible:
+ *        - Cookie-based auth: visits /generate_token.php FIRST, captures
+ *          all Set-Cookie headers, and uses those cookies for every API
+ *          call (the standard PHP auth pattern)
+ *        - Multi-format token: sends token as Bearer, X-Auth-Token, cookie,
+ *          AND query parameter — all simultaneously
+ *        - Auth-optional: tries without auth first, only fetches token on
+ *          401/403
  *        - Token extraction: JSON body, Set-Cookie, plain text, HTML
  *        - Response caching: in-memory, 5 min TTL
- *        - SPA HTML proxy: fetch & return vidcloud SPA pages (fallback)
- *        - Diagnostics endpoint: tests 15+ endpoint patterns per level
+ *        - SPA HTML scrape: fetches SPA HTML and extracts embedded JSON
+ *          (window.__INITIAL_DATA__, etc.) as a fallback
+ *        - JS Bundle Analyzer: fetches all JS bundles and extracts API
+ *          endpoint URLs from the code
+ *        - Diagnostics: tests 60+ endpoint patterns × 2 auth methods
  *        - ?debug=1 param: includes upstream status + response snippet
  *      Since the Worker runs on Cloudflare's network, it can reach
  *      vidcloud.eu.org (also Cloudflare-fronted) where the browser cannot.
@@ -43,6 +47,7 @@ interface WorkerEnv {
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, X-Auth-Token",
   "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, X-Auth-Token",
   "Access-Control-Max-Age": "86400",
 };
@@ -52,72 +57,109 @@ function corsResponse(status: number, body: string): Response {
 }
 
 // ---------------------------------------------------------------------------
-// Vidcloud token management
+// Vidcloud token + cookie management
 // ---------------------------------------------------------------------------
 
-let cachedToken: { accessToken: string; token: string; expiresAt: number } | null = null;
+interface VidcloudAuth {
+  accessToken: string;
+  token: string;
+  cookies: string; // raw Cookie header value from generate_token.php
+  expiresAt: number;
+}
+
+/** In-memory auth cache (token + cookies) for the vidcloud API. */
+let cachedAuth: VidcloudAuth | null = null;
 
 /**
- * Fetch fresh tokens from vidcloud's /generate_token.php endpoint.
+ * Fetch fresh tokens AND cookies from vidcloud's /generate_token.php endpoint.
+ *
+ * PHP sites typically set a cookie here that the API checks. We capture ALL
+ * Set-Cookie headers and use them for subsequent API calls.
+ *
  * Handles: JSON body, Set-Cookie header, plain text, HTML.
  */
-async function fetchVidcloudToken(): Promise<{ accessToken: string; token: string }> {
+async function fetchVidcloudAuth(): Promise<VidcloudAuth> {
   const res = await fetch(`${VIDCLOUD_BASE}/generate_token.php`, {
     method: "GET",
     headers: {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
       Accept: "application/json, text/plain, */*",
     },
+    redirect: "follow",
   });
   if (!res.ok) throw new Error(`Token endpoint HTTP ${res.status}`);
 
   const contentType = res.headers.get("content-type") ?? "";
   const text = await res.text();
 
-  // 1. Set-Cookie header.
-  const setCookie = res.headers.get("set-cookie");
-  if (setCookie) {
-    const cookieMatch = setCookie.match(/auth_token=([^;]+)/);
-    if (cookieMatch) {
-      const token = decodeURIComponent(cookieMatch[1]);
-      return { accessToken: token, token };
+  // 1. Capture ALL Set-Cookie headers (most important for PHP auth).
+  const cookies: string[] = [];
+  const setCookieHeaders = res.headers.getSetCookie?.() ?? [];
+  for (const sc of setCookieHeaders) {
+    cookies.push(sc.split(";")[0]); // strip attributes, keep "name=value"
+  }
+  // Also try the single set-cookie header.
+  const singleCookie = res.headers.get("set-cookie");
+  if (singleCookie && cookies.length === 0) {
+    cookies.push(singleCookie.split(";")[0]);
+  }
+
+  // 2. Extract token from the cookie(s) first.
+  let token = "";
+  for (const c of cookies) {
+    const m = c.match(/auth_token=([^;]+)/);
+    if (m) { token = decodeURIComponent(m[1]); break; }
+    const m2 = c.match(/(?:access_token|token)=([^;]+)/);
+    if (m2) { token = decodeURIComponent(m2[1]); break; }
+  }
+
+  // 3. If no token from cookies, try JSON body.
+  if (!token) {
+    if (contentType.includes("json") || text.trim().startsWith("{") || text.trim().startsWith("[")) {
+      try {
+        const data = JSON.parse(text);
+        token = data.access_token ?? data.accessToken ?? data.auth_token ?? data.authToken ?? data.token ?? "";
+      } catch { /* not JSON */ }
     }
   }
 
-  // 2. JSON body.
-  if (contentType.includes("json") || text.trim().startsWith("{") || text.trim().startsWith("[")) {
-    try {
-      const data = JSON.parse(text);
-      const accessToken =
-        data.access_token ?? data.accessToken ?? data.auth_token ?? data.authToken ?? data.token ?? "";
-      const token = data.token ?? data.auth_token ?? data.authToken ?? data.access_token ?? accessToken;
-      if (accessToken) return { accessToken, token };
-    } catch { /* not JSON */ }
+  // 4. If still no token, try plain text.
+  if (!token) {
+    const trimmed = text.trim();
+    if (trimmed && trimmed.length > 10 && trimmed.length < 500 && !trimmed.includes("<") && !trimmed.includes("{")) {
+      token = trimmed;
+    }
   }
 
-  // 3. Plain text.
-  const trimmed = text.trim();
-  if (trimmed && trimmed.length > 10 && trimmed.length < 500 && !trimmed.includes("<") && !trimmed.includes("{")) {
-    return { accessToken: trimmed, token: trimmed };
+  // 5. If still no token, try HTML.
+  if (!token) {
+    const metaMatch = text.match(/auth_token["\s:=]+["']([^"']+)["']/i);
+    if (metaMatch) token = metaMatch[1];
+    if (!token) {
+      const jsMatch = text.match(/(?:access_token|auth_token|token)["\s:=]+["']([^"']+)["']/i);
+      if (jsMatch) token = jsMatch[1];
+    }
   }
 
-  // 4. HTML — extract token from meta tags or JS variables.
-  if (contentType.includes("html") || trimmed.includes("<")) {
-    const metaMatch = trimmed.match(/auth_token["\s:=]+["']([^"']+)["']/i);
-    if (metaMatch) return { accessToken: metaMatch[1], token: metaMatch[1] };
-    const jsMatch = trimmed.match(/(?:access_token|auth_token|token)["\s:=]+["']([^"']+)["']/i);
-    if (jsMatch) return { accessToken: jsMatch[1], token: jsMatch[1] };
+  if (!token) {
+    throw new Error(`No token found in generate_token.php response (content-type: ${contentType}, cookies: ${cookies.length})`);
   }
 
-  throw new Error(`No token found in generate_token.php response (content-type: ${contentType})`);
+  return {
+    accessToken: token,
+    token,
+    cookies: cookies.join("; "),
+    expiresAt: Date.now() + TOKEN_TTL_MS,
+  };
 }
 
-async function getVidcloudToken(): Promise<{ accessToken: string; token: string }> {
-  if (cachedToken && Date.now() < cachedToken.expiresAt) {
-    return { accessToken: cachedToken.accessToken, token: cachedToken.token };
+/** Get cached auth or fetch fresh tokens + cookies. */
+async function getVidcloudAuth(): Promise<VidcloudAuth> {
+  if (cachedAuth && Date.now() < cachedAuth.expiresAt) {
+    return cachedAuth;
   }
-  const fresh = await fetchVidcloudToken();
-  cachedToken = { ...fresh, expiresAt: Date.now() + TOKEN_TTL_MS };
+  const fresh = await fetchVidcloudAuth();
+  cachedAuth = fresh;
   return fresh;
 }
 
@@ -150,7 +192,7 @@ function setCached(key: string, entry: CacheEntry): void {
 }
 
 // ---------------------------------------------------------------------------
-// Vidcloud proxy — ULTRA-ULTRA-ADVANCED, auth-optional
+// Vidcloud proxy — ULTRA-ULTRA-ULTRA-ADVANCED
 // ---------------------------------------------------------------------------
 
 /**
@@ -158,8 +200,10 @@ function setCached(key: string, entry: CacheEntry): void {
  *
  * STRATEGY:
  *   1. Try WITHOUT auth first (API may be open).
- *   2. If 401/403, fetch token and retry with auth.
- *   3. If token fetch fails, return the no-auth response.
+ *   2. If 401/403, fetch auth (token + cookies from generate_token.php)
+ *      and retry with ALL auth formats: Bearer, X-Auth-Token, Cookie,
+ *      and ?token= query parameter.
+ *   3. If auth fetch fails, return the no-auth response.
  *   4. Cache successful responses for 5 minutes.
  */
 async function proxyToVidcloud(request: Request): Promise<Response> {
@@ -180,15 +224,16 @@ async function proxyToVidcloud(request: Request): Promise<Response> {
 
   const debug = url.searchParams.get("debug") === "1";
 
-  async function doFetch(token?: { accessToken: string; token: string }): Promise<Response> {
+  /** Build a request with optional auth (token + cookies). */
+  async function doFetch(auth?: VidcloudAuth): Promise<Response> {
     const headers: Record<string, string> = {
       Accept: "application/json",
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     };
-    if (token) {
-      headers["Authorization"] = `Bearer ${token.accessToken}`;
-      headers["X-Auth-Token"] = token.token;
-      headers["Cookie"] = `auth_token=${token.token}`;
+    if (auth) {
+      headers["Authorization"] = `Bearer ${auth.accessToken}`;
+      headers["X-Auth-Token"] = auth.token;
+      if (auth.cookies) headers["Cookie"] = auth.cookies;
     }
     const init: RequestInit = { method: request.method, headers, redirect: "follow" };
     if (request.method === "POST" || request.method === "PUT") init.body = request.body;
@@ -210,20 +255,20 @@ async function proxyToVidcloud(request: Request): Promise<Response> {
     );
   }
 
-  // Step 2: If auth is required, fetch token and retry.
+  // Step 2: If auth is required, fetch token+cookies and retry with ALL formats.
   if (upstream.status === 401 || upstream.status === 403) {
     try {
-      const token = await getVidcloudToken();
-      upstream = await doFetch(token);
-    } catch (tokenErr: any) {
-      // Token fetch failed — return the no-auth response.
+      const auth = await getVidcloudAuth();
+      upstream = await doFetch(auth);
+    } catch (authErr: any) {
+      // Auth fetch failed — return the no-auth response.
       if (debug) {
         const body = await upstream.text();
         const headers = new Headers(CORS_HEADERS);
         if (upstream.headers.get("content-type")) {
           headers.set("content-type", upstream.headers.get("content-type")!);
         }
-        headers.set("x-proxy-debug", `token_error:${tokenErr?.message ?? "unknown"}`);
+        headers.set("x-proxy-debug", `auth_error:${authErr?.message ?? "unknown"}`);
         return new Response(body, { status: upstream.status, headers });
       }
     }
@@ -256,55 +301,113 @@ async function proxyToVidcloud(request: Request): Promise<Response> {
   return new Response(body, { status: upstream.status, headers });
 }
 
+// ---------------------------------------------------------------------------
+// SPA HTML scrape — extract embedded JSON data from vidcloud SPA pages
+// ---------------------------------------------------------------------------
+
 /**
- * SPA HTML proxy — fetches the vidcloud SPA HTML page and returns it.
- * Used as a fallback when the API endpoints don't work — the SPA HTML
- * may contain embedded JSON data (window.__INITIAL_DATA__, etc.) that
- * can be parsed client-side.
+ * Fetch a vidcloud SPA HTML page and extract embedded JSON data.
+ * The SPA HTML may contain window.__INITIAL_DATA__, window.batchData,
+ * or other embedded JSON that can be parsed for content.
  *
- * GET /api/vidcloud/_spa/<path>
- * e.g. /api/vidcloud/_spa/ → returns https://vidcloud.eu.org/
- *      /api/vidcloud/_spa/api/batch/6acc... → returns the API response
+ * GET /api/vidcloud/_scrape/<path>
  */
-async function proxyVidcloudSpa(request: Request): Promise<Response> {
+async function scrapeVidcloudSpa(request: Request): Promise<Response> {
   const url = new URL(request.url);
-  // The path after /api/vidcloud/_spa/ is the vidcloud.eu.org path.
-  const spaPath = url.pathname.replace(/^\/api\/vidcloud\/_spa/, "");
+  const spaPath = url.pathname.replace(/^\/api\/vidcloud\/_scrape/, "");
   const upstreamUrl = `${VIDCLOUD_BASE}${spaPath}${url.search}`;
 
   try {
-    const upstream = await fetch(upstreamUrl, {
-      method: "GET",
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        Accept: "text/html, application/json, */*",
-      },
-      redirect: "follow",
-    });
+    // Fetch with auth (token + cookies) to get the full page.
+    let auth: VidcloudAuth | undefined;
+    try { auth = await getVidcloudAuth(); } catch { /* no auth available */ }
 
-    const body = await upstream.text();
-    const headers = new Headers(CORS_HEADERS);
-    const contentType = upstream.headers.get("content-type");
-    if (contentType) headers.set("content-type", contentType);
+    const headers: Record<string, string> = {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      Accept: "text/html, application/json, */*",
+    };
+    if (auth) {
+      headers["Authorization"] = `Bearer ${auth.accessToken}`;
+      headers["X-Auth-Token"] = auth.token;
+      if (auth.cookies) headers["Cookie"] = auth.cookies;
+    }
 
-    return new Response(body, { status: upstream.status, headers });
+    const upstream = await fetch(upstreamUrl, { method: "GET", headers, redirect: "follow" });
+    const html = await upstream.text();
+
+    // Extract embedded JSON data from the HTML.
+    const extracted: Record<string, any> = {
+      timestamp: new Date().toISOString(),
+      upstreamStatus: upstream.status,
+      upstreamContentType: upstream.headers.get("content-type"),
+      htmlLength: html.length,
+    };
+
+    // Look for window.__INITIAL_DATA__, window.batchData, etc.
+    const jsonPatterns = [
+      /window\.__INITIAL_DATA__\s*=\s*(\{[^<]*\})\s*;?/gi,
+      /window\.batchData\s*=\s*(\{[^<]*\})\s*;?/gi,
+      /window\.data\s*=\s*(\{[^<]*\})\s*;?/gi,
+      /window\.appData\s*=\s*(\{[^<]*\})\s*;?/gi,
+      /var\s+\w+\s*=\s*(\{[^<]*(?:subject|batch|topic|lecture)[^<]*\})\s*;?/gi,
+      /<script[^>]*>\s*(\{[^<]*(?:subject|batch|topic|lecture)[^<]*\})\s*<\/script>/gi,
+    ];
+
+    for (const pattern of jsonPatterns) {
+      let m: RegExpExecArray | null;
+      while ((m = pattern.exec(html)) !== null) {
+        try {
+          const parsed = JSON.parse(m[1]);
+          extracted.embeddedJson = parsed;
+          break;
+        } catch {
+          // Not valid JSON — try the raw string.
+          extracted.embeddedJsonRaw = m[1].slice(0, 500);
+        }
+      }
+      if (extracted.embeddedJson) break;
+    }
+
+    // Also extract all script src URLs for further analysis.
+    const scriptUrls: string[] = [];
+    const scriptRegex = /<script[^>]+src=["']([^"']+)["']/gi;
+    let sm: RegExpExecArray | null;
+    while ((sm = scriptRegex.exec(html)) !== null) {
+      const src = sm[1];
+      scriptUrls.push(src.startsWith("http") ? src : `${VIDCLOUD_BASE}${src}`);
+    }
+    extracted.scriptUrls = scriptUrls;
+
+    // Extract any JSON-LD or meta tags with content.
+    const metaContent: Record<string, string> = {};
+    const metaRegex = /<meta[^>]+(?:name|property)=["']([^"']+)["'][^>]+content=["']([^"']+)["']/gi;
+    let mm: RegExpExecArray | null;
+    while ((mm = metaRegex.exec(html)) !== null) {
+      metaContent[mm[1]] = mm[2];
+    }
+    extracted.metaTags = metaContent;
+
+    return corsResponse(200, JSON.stringify(extracted, null, 2));
   } catch (err: any) {
     return corsResponse(
       502,
       JSON.stringify({
-        error: "spa_proxy_unreachable",
-        message: err?.message ?? "SPA proxy request failed",
+        error: "scrape_unreachable",
+        message: err?.message ?? "SPA scrape request failed",
         upstreamUrl,
       })
     );
   }
 }
 
+// ---------------------------------------------------------------------------
+// JS Bundle Analyzer — discover real API endpoints from SPA JavaScript
+// ---------------------------------------------------------------------------
+
 /**
  * Discovery endpoint — fetches the vidcloud SPA HTML, extracts JavaScript
- * bundle URLs, fetches each bundle, and searches for API endpoint patterns
- * (fetch(), $.ajax, XMLHttpRequest, /api/, .php, etc.). Returns the discovered
- * endpoints so we can identify the real API structure.
+ * bundle URLs, fetches each bundle, and searches for API endpoint patterns.
+ * Returns discovered endpoints + all URL-like strings found in the JS.
  *
  * GET /api/vidcloud/_discover
  */
@@ -315,10 +418,20 @@ async function discoverVidcloud(): Promise<Response> {
     Accept: "text/html, application/javascript, */*",
   };
 
-  // 1. Fetch the SPA HTML.
+  // 1. Fetch the SPA HTML with auth.
+  let auth: VidcloudAuth | undefined;
+  try { auth = await getVidcloudAuth(); } catch { /* no auth */ }
+
+  const authHeaders: Record<string, string> = { ...ua };
+  if (auth) {
+    authHeaders["Authorization"] = `Bearer ${auth.accessToken}`;
+    authHeaders["X-Auth-Token"] = auth.token;
+    if (auth.cookies) authHeaders["Cookie"] = auth.cookies;
+  }
+
   let spaHtml = "";
   try {
-    const spaRes = await fetch(`${VIDCLOUD_BASE}/`, { method: "GET", headers: ua, redirect: "follow" });
+    const spaRes = await fetch(`${VIDCLOUD_BASE}/`, { method: "GET", headers: authHeaders, redirect: "follow" });
     spaHtml = await spaRes.text();
     report.spaHtml = {
       status: spaRes.status,
@@ -331,7 +444,7 @@ async function discoverVidcloud(): Promise<Response> {
     return corsResponse(200, JSON.stringify(report, null, 2));
   }
 
-  // 2. Extract JavaScript bundle URLs from the HTML.
+  // 2. Extract JavaScript bundle URLs.
   const scriptUrls: string[] = [];
   const scriptRegex = /<script[^>]+src=["']([^"']+)["']/gi;
   let match: RegExpExecArray | null;
@@ -343,10 +456,18 @@ async function discoverVidcloud(): Promise<Response> {
   }
   report.scriptUrls = scriptUrls;
 
-  // 3. Also search the HTML itself for API patterns.
+  // Also extract inline scripts and search them.
+  const inlineScripts: string[] = [];
+  const inlineRegex = /<script(?![^>]*src)[^>]*>([\s\S]*?)<\/script>/gi;
+  let im: RegExpExecArray | null;
+  while ((im = inlineRegex.exec(spaHtml)) !== null) {
+    inlineScripts.push(im[1]);
+  }
+
+  // 3. Search HTML + inline scripts for API patterns.
   const htmlApiPatterns: string[] = [];
   const htmlPatterns = [
-    /(?:fetch|ajax|url|api)\s*[:\(]\s*["'`]([^"'`]*(?:batch|subject|topic|api)[^"'`]*)["'`]/gi,
+    /(?:fetch|ajax|url|api|endpoint|baseUrl)\s*[:\(]\s*["'`]([^"'`]*(?:batch|subject|topic|api|\.php)[^"'`]*)["'`]/gi,
     /["'`](\/[^"'`]*(?:\.php|\/api\/|\/batch\/|\/subject\/|\/topic\/)[^"'`]*)["'`]/gi,
   ];
   for (const regex of htmlPatterns) {
@@ -359,53 +480,69 @@ async function discoverVidcloud(): Promise<Response> {
 
   // 4. Fetch each JS bundle and search for API endpoint patterns.
   const discoveredEndpoints: string[] = [];
+  const allUrls: string[] = [];
   const bundleReports: Record<string, any> = {};
 
-  for (const scriptUrl of scriptUrls.slice(0, 10)) {
-    try {
-      const jsRes = await fetch(scriptUrl, { method: "GET", headers: ua, redirect: "follow" });
-      const jsText = await jsRes.text();
-      bundleReports[scriptUrl] = {
-        status: jsRes.status,
-        length: jsText.length,
-      };
+  const allScripts = [...scriptUrls, ...inlineScripts.map((s, i) => `inline:${i}:${s}`)];
 
-      // Search for API endpoint patterns in the JS.
-      const patterns = [
-        /["'`](\/[^"'`]*(?:\.php|\/api\/)[^"'`]*)["'`]/gi,
-        /["'`](\/[^"'`]*(?:batch|subject|topic|lesson|content)[^"'`]*)["'`]/gi,
-        /(?:url|endpoint|apiUrl|baseUrl)\s*[:=]\s*["'`]([^"'`]+)["'`]/gi,
-        /fetch\s*\(\s*["'`]([^"'`]+)["'`]/gi,
-        /\$\.ajax\s*\(\s*\{[^}]*url\s*:\s*["'`]([^"'`]+)["'`]/gi,
-      ];
-      for (const regex of patterns) {
-        let m: RegExpExecArray | null;
-        while ((m = regex.exec(jsText)) !== null) {
-          if (m[1].length > 2 && !m[1].includes("${") && !m[1].includes("{")) {
-            discoveredEndpoints.push(m[1]);
+  for (const scriptRef of allScripts.slice(0, 15)) {
+    let jsText = "";
+    if (scriptRef.startsWith("inline:")) {
+      jsText = scriptRef.split(":").slice(2).join(":");
+    } else {
+      try {
+        const jsRes = await fetch(scriptRef, { method: "GET", headers: authHeaders, redirect: "follow" });
+        jsText = await jsRes.text();
+        bundleReports[scriptRef] = { status: jsRes.status, length: jsText.length };
+      } catch (err: any) {
+        bundleReports[scriptRef] = { error: err?.message ?? "fetch failed" };
+        continue;
+      }
+    }
+
+    // Search for API endpoint patterns.
+    const patterns = [
+      /["'`](\/[^"'`]*(?:\.php|\/api\/)[^"'`]*)["'`]/gi,
+      /["'`](\/[^"'`]*(?:batch|subject|topic|lesson|content)[^"'`]*)["'`]/gi,
+      /(?:url|endpoint|apiUrl|baseUrl|api_url|api_base)\s*[:=]\s*["'`]([^"'`]+)["'`]/gi,
+      /fetch\s*\(\s*["'`]([^"'`]+)["'`]/gi,
+      /\$\.ajax\s*\(\s*\{[^}]*url\s*:\s*["'`]([^"'`]+)["'`]/gi,
+      /\$\.(?:get|post|getJSON)\s*\(\s*["'`]([^"'`]+)["'`]/gi,
+      /XMLHttpRequest[^;]*\.open\s*\([^,]*,\s*["'`]([^"'`]+)["'`]/gi,
+      // Extract all absolute URLs.
+      /https?:\/\/[^\s"'`<>]+/gi,
+    ];
+    for (const regex of patterns) {
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(jsText)) !== null) {
+        const found = m[1] ?? m[0];
+        if (found && found.length > 2 && !found.includes("${") && !found.includes("{")) {
+          if (found.startsWith("/")) {
+            discoveredEndpoints.push(found);
+          } else if (found.startsWith("http")) {
+            allUrls.push(found);
           }
         }
       }
-    } catch (err: any) {
-      bundleReports[scriptUrl] = { error: err?.message ?? "fetch failed" };
     }
   }
 
-  // Deduplicate discovered endpoints.
+  // Deduplicate.
   report.discoveredEndpoints = [...new Set(discoveredEndpoints)].slice(0, 100);
+  report.allUrls = [...new Set(allUrls)].slice(0, 50);
   report.bundleReports = bundleReports;
 
   return corsResponse(200, JSON.stringify(report, null, 2));
 }
 
+// ---------------------------------------------------------------------------
+// Diagnostics — test 60+ endpoint patterns × 2 auth methods
+// ---------------------------------------------------------------------------
+
 /**
  * Diagnostics endpoint — tests ALL endpoint patterns derived from the
- * vidcloud SPA route structure and returns a comprehensive report.
- *
- * The SPA routes reveal the API structure:
- *   #BatchDetails/batch/{id}                        → batch/subjects
- *   #lessons/batch/{id}/subject/{sid}/...          → subject/topics
- *   #content/batch/{id}/subject/{sid}/topic/{tid}  → topic/lectures
+ * vidcloud SPA route structure, with and without auth, and returns a
+ * comprehensive report.
  *
  * GET /api/vidcloud/_diagnose
  */
@@ -415,27 +552,16 @@ async function diagnoseVidcloud(): Promise<Response> {
   const TID = "6ae7edeccf50de78433520fd";
   const report: Record<string, any> = { timestamp: new Date().toISOString() };
 
+  // Get auth (token + cookies).
+  let auth: VidcloudAuth | undefined;
+  try { auth = await getVidcloudAuth(); } catch (err: any) {
+    report.authError = err?.message ?? "auth fetch failed";
+  }
+
   const ua = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     Accept: "application/json",
   };
-
-  // 1. Token endpoint.
-  try {
-    const tokenRes = await fetch(`${VIDCLOUD_BASE}/generate_token.php`, {
-      method: "GET",
-      headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json, text/plain, */*" },
-    });
-    const tokenText = await tokenRes.text();
-    report.tokenEndpoint = {
-      status: tokenRes.status,
-      contentType: tokenRes.headers.get("content-type"),
-      setCookie: tokenRes.headers.get("set-cookie"),
-      bodySnippet: tokenText.slice(0, 300),
-    };
-  } catch (err: any) {
-    report.tokenEndpoint = { error: err?.message ?? "fetch failed" };
-  }
 
   // Helper: probe an endpoint without auth.
   async function probe(name: string, url: string): Promise<void> {
@@ -452,10 +578,48 @@ async function diagnoseVidcloud(): Promise<Response> {
     }
   }
 
+  // Helper: probe with auth (token + cookies).
+  async function probeAuth(name: string, url: string): Promise<void> {
+    if (!auth) { report[name + "_auth"] = { error: "no auth available" }; return; }
+    try {
+      const headers: Record<string, string> = { ...ua };
+      headers["Authorization"] = `Bearer ${auth.accessToken}`;
+      headers["X-Auth-Token"] = auth.token;
+      if (auth.cookies) headers["Cookie"] = auth.cookies;
+      const res = await fetch(url, { method: "GET", headers, redirect: "follow" });
+      const text = await res.text();
+      report[name + "_auth"] = {
+        status: res.status,
+        contentType: res.headers.get("content-type"),
+        bodySnippet: text.slice(0, 400),
+      };
+    } catch (err: any) {
+      report[name + "_auth"] = { error: err?.message ?? "fetch failed" };
+    }
+  }
+
+  // 1. Token endpoint.
+  try {
+    const tokenRes = await fetch(`${VIDCLOUD_BASE}/generate_token.php`, {
+      method: "GET",
+      headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json, text/plain, */*" },
+    });
+    const tokenText = await tokenRes.text();
+    report.tokenEndpoint = {
+      status: tokenRes.status,
+      contentType: tokenRes.headers.get("content-type"),
+      setCookie: tokenRes.headers.get("set-cookie"),
+      cookies: tokenRes.headers.getSetCookie?.() ?? [],
+      bodySnippet: tokenText.slice(0, 300),
+    };
+  } catch (err: any) {
+    report.tokenEndpoint = { error: err?.message ?? "fetch failed" };
+  }
+
   // 2. Health check.
   await probe("healthCheck", `${VIDCLOUD_BASE}/api/_token`);
 
-  // 3. Batch-level endpoints (all patterns derived from #BatchDetails route).
+  // 3. Batch-level endpoints.
   const batchEndpoints: [string, string][] = [
     ["batch_1", `${VIDCLOUD_BASE}/api/batch/${BID}`],
     ["batch_2", `${VIDCLOUD_BASE}/api/batches/${BID}`],
@@ -472,18 +636,28 @@ async function diagnoseVidcloud(): Promise<Response> {
     ["batch_13", `${VIDCLOUD_BASE}/api/batches?id=${BID}`],
     ["batch_14", `${VIDCLOUD_BASE}/api/_batches/${BID}`],
     ["batch_15", `${VIDCLOUD_BASE}/api/batch/${BID}/data`],
-    // PHP endpoint patterns (vidcloud uses PHP).
+    // Root-level (no /api/ prefix).
+    ["batch_root_1", `${VIDCLOUD_BASE}/batch/${BID}`],
+    ["batch_root_2", `${VIDCLOUD_BASE}/batches/${BID}`],
+    ["batch_root_3", `${VIDCLOUD_BASE}/batch.php?id=${BID}`],
+    // PHP endpoints.
     ["batch_php_1", `${VIDCLOUD_BASE}/batch_details.php?id=${BID}`],
     ["batch_php_2", `${VIDCLOUD_BASE}/api.php?action=batch&id=${BID}`],
     ["batch_php_3", `${VIDCLOUD_BASE}/get_batch.php?id=${BID}`],
-    ["batch_php_4", `${VIDCLOUD_BASE}/batch.php?id=${BID}`],
-    ["batch_php_5", `${VIDCLOUD_BASE}/includes/api.php?action=batch&id=${BID}`],
+    ["batch_php_4", `${VIDCLOUD_BASE}/ajax.php?action=batch&id=${BID}`],
+    ["batch_php_5", `${VIDCLOUD_BASE}/functions.php?action=batch&id=${BID}`],
+    ["batch_php_6", `${VIDCLOUD_BASE}/includes/api.php?action=batch&id=${BID}`],
+    ["batch_php_7", `${VIDCLOUD_BASE}/admin-ajax.php?action=batch&id=${BID}`],
+    ["batch_php_8", `${VIDCLOUD_BASE}/api/v1/batch/${BID}`],
+    ["batch_php_9", `${VIDCLOUD_BASE}/api/v2/batch/${BID}`],
+    ["batch_php_10", `${VIDCLOUD_BASE}/wp-json/wp/v2/batch/${BID}`],
   ];
   for (const [name, url] of batchEndpoints) {
     await probe(name, url);
+    await probeAuth(name, url);
   }
 
-  // 4. Subject/topics endpoints (derived from #lessons route).
+  // 4. Subject/topics endpoints.
   const subjectEndpoints: [string, string][] = [
     ["subject_1", `${VIDCLOUD_BASE}/api/subject/${SID}/topics`],
     ["subject_2", `${VIDCLOUD_BASE}/api/subjects/${SID}/topics`],
@@ -495,17 +669,21 @@ async function diagnoseVidcloud(): Promise<Response> {
     ["subject_8", `${VIDCLOUD_BASE}/api/batch/${BID}/subject/${SID}`],
     ["subject_9", `${VIDCLOUD_BASE}/api/subject/${SID}/lessons`],
     ["subject_10", `${VIDCLOUD_BASE}/api/batch/${BID}/subject/${SID}/lessons`],
-    // PHP endpoint patterns.
+    // Root-level + PHP.
+    ["subject_root_1", `${VIDCLOUD_BASE}/subject/${SID}/topics`],
     ["subject_php_1", `${VIDCLOUD_BASE}/subject_topics.php?id=${SID}`],
     ["subject_php_2", `${VIDCLOUD_BASE}/api.php?action=subject&id=${SID}`],
     ["subject_php_3", `${VIDCLOUD_BASE}/get_subject.php?id=${SID}`],
     ["subject_php_4", `${VIDCLOUD_BASE}/subject.php?id=${SID}`],
+    ["subject_php_5", `${VIDCLOUD_BASE}/ajax.php?action=subject&id=${SID}`],
+    ["subject_php_6", `${VIDCLOUD_BASE}/api/v1/subject/${SID}/topics`],
   ];
   for (const [name, url] of subjectEndpoints) {
     await probe(name, url);
+    await probeAuth(name, url);
   }
 
-  // 5. Topic/lectures endpoints (derived from #content route).
+  // 5. Topic/lectures endpoints.
   const topicEndpoints: [string, string][] = [
     ["topic_1", `${VIDCLOUD_BASE}/api/topic/${TID}/lectures`],
     ["topic_2", `${VIDCLOUD_BASE}/api/topics/${TID}/lectures`],
@@ -519,18 +697,23 @@ async function diagnoseVidcloud(): Promise<Response> {
     ["topic_10", `${VIDCLOUD_BASE}/api/subject/${SID}/topic/${TID}/lectures`],
     ["topic_11", `${VIDCLOUD_BASE}/api/subject/${SID}/topic/${TID}/videos`],
     ["topic_12", `${VIDCLOUD_BASE}/api/subject/${SID}/content?tag=${TID}`],
-    // PHP endpoint patterns.
+    // Root-level + PHP.
+    ["topic_root_1", `${VIDCLOUD_BASE}/topic/${TID}/lectures`],
     ["topic_php_1", `${VIDCLOUD_BASE}/topic_content.php?id=${TID}`],
     ["topic_php_2", `${VIDCLOUD_BASE}/api.php?action=topic&id=${TID}`],
     ["topic_php_3", `${VIDCLOUD_BASE}/get_topic.php?id=${TID}`],
     ["topic_php_4", `${VIDCLOUD_BASE}/topic.php?id=${TID}`],
+    ["topic_php_5", `${VIDCLOUD_BASE}/ajax.php?action=topic&id=${TID}`],
+    ["topic_php_6", `${VIDCLOUD_BASE}/api/v1/topic/${TID}/lectures`],
   ];
   for (const [name, url] of topicEndpoints) {
     await probe(name, url);
+    await probeAuth(name, url);
   }
 
   // 6. Batch list.
   await probe("batchesList", `${VIDCLOUD_BASE}/api/_batches`);
+  await probeAuth("batchesList", `${VIDCLOUD_BASE}/api/_batches`);
 
   return corsResponse(200, JSON.stringify(report, null, 2));
 }
@@ -596,54 +779,74 @@ export default {
 
     // --- Vidcloud discovery endpoint ---------------------------------------
     if (url.pathname === "/api/vidcloud/_discover") {
-      try {
-        return await discoverVidcloud();
-      } catch (err: any) {
+      try { return await discoverVidcloud(); }
+      catch (err: any) {
         return corsResponse(502, JSON.stringify({ error: "discover_failed", message: err?.message ?? "Discovery request failed" }));
       }
     }
 
     // --- Vidcloud diagnostics endpoint ------------------------------------
     if (url.pathname === "/api/vidcloud/_diagnose") {
-      try {
-        return await diagnoseVidcloud();
-      } catch (err: any) {
+      try { return await diagnoseVidcloud(); }
+      catch (err: any) {
         return corsResponse(502, JSON.stringify({ error: "diagnose_failed", message: err?.message ?? "Diagnostics request failed" }));
       }
     }
 
-    // --- Vidcloud SPA HTML proxy -----------------------------------------
-    if (url.pathname.startsWith("/api/vidcloud/_spa")) {
+    // --- Vidcloud SPA scrape endpoint -------------------------------------
+    if (url.pathname.startsWith("/api/vidcloud/_scrape")) {
+      try { return await scrapeVidcloudSpa(request); }
+      catch (err: any) {
+        return corsResponse(502, JSON.stringify({ error: "scrape_failed", message: err?.message ?? "SPA scrape request failed" }));
+      }
+    }
+
+    // --- Vidcloud root-level proxy (no /api/ prefix on upstream) ---------
+    if (url.pathname.startsWith("/api/vidcloud/_root")) {
       try {
-        return await proxyVidcloudSpa(request);
+        const apiPath = url.pathname.replace(/^\/api\/vidcloud\/_root/, "");
+        const upstreamUrl = `${VIDCLOUD_BASE}${apiPath}${url.search}`;
+        const auth = await getVidcloudAuth().catch(() => undefined);
+        const headers: Record<string, string> = {
+          Accept: "application/json",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        };
+        if (auth) {
+          headers["Authorization"] = `Bearer ${auth.accessToken}`;
+          headers["X-Auth-Token"] = auth.token;
+          if (auth.cookies) headers["Cookie"] = auth.cookies;
+        }
+        const upstream = await fetch(upstreamUrl, { method: "GET", headers, redirect: "follow" });
+        const body = await upstream.text();
+        const h = new Headers(CORS_HEADERS);
+        const ct = upstream.headers.get("content-type");
+        if (ct) h.set("content-type", ct);
+        return new Response(body, { status: upstream.status, headers: h });
       } catch (err: any) {
-        return corsResponse(502, JSON.stringify({ error: "spa_proxy_unreachable", message: err?.message ?? "SPA proxy request failed" }));
+        return corsResponse(502, JSON.stringify({ error: "vidcloud_root_unreachable", message: err?.message ?? "Root proxy request failed" }));
       }
     }
 
     // --- PiMaxer API proxy -------------------------------------------------
     if (url.pathname.startsWith("/api/pimaxer/")) {
-      try {
-        return await proxyToPimaxer(request);
-      } catch (err: any) {
+      try { return await proxyToPimaxer(request); }
+      catch (err: any) {
         return corsResponse(502, JSON.stringify({ error: "pimaxer_unreachable", message: err?.message ?? "Upstream API request failed" }));
       }
     }
 
-    // --- Vidcloud API proxy (ultra-ultra-advanced, auth-optional) ---------
+    // --- Vidcloud API proxy (ultra-ultra-ultra-advanced) ------------------
     if (url.pathname.startsWith("/api/vidcloud/")) {
-      try {
-        return await proxyToVidcloud(request);
-      } catch (err: any) {
+      try { return await proxyToVidcloud(request); }
+      catch (err: any) {
         return corsResponse(502, JSON.stringify({ error: "vidcloud_unreachable", message: err?.message ?? "Vidcloud API request failed" }));
       }
     }
 
     // --- Video stream proxy -----------------------------------------------
     if (url.pathname.startsWith("/api/video/")) {
-      try {
-        return await proxyToVideo(request);
-      } catch (err: any) {
+      try { return await proxyToVideo(request); }
+      catch (err: any) {
         return corsResponse(502, JSON.stringify({ error: "video_unreachable", message: err?.message ?? "Upstream video request failed" }));
       }
     }

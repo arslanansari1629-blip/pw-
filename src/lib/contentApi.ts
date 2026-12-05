@@ -30,6 +30,7 @@
 
 const DEFAULT_API_BASE = "/api/pimaxer";
 const VIDCLOUD_API_BASE = "/api/vidcloud";
+const VIDCLOUD_ROOT_BASE = "/api/vidcloud/_root";
 
 export function getApiBase(): string {
   const env = (import.meta as any).env?.VITE_PIMEXER_API;
@@ -374,6 +375,17 @@ export async function fetchVidcloudBatchContent(
     `${VIDCLOUD_API_BASE}/get_batch.php?id=${batchId}`,
     `${VIDCLOUD_API_BASE}/batch.php?id=${batchId}`,
     `${VIDCLOUD_API_BASE}/includes/api.php?action=batch&id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/ajax.php?action=batch&id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/functions.php?action=batch&id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/admin-ajax.php?action=batch&id=${batchId}`,
+    `${VIDCLOUD_API_BASE}/api/v1/batch/${batchId}`,
+    `${VIDCLOUD_API_BASE}/api/v2/batch/${batchId}`,
+    // Root-level (no /api/ prefix — the API might not be under /api/).
+    `${VIDCLOUD_ROOT_BASE}/batch/${batchId}`,
+    `${VIDCLOUD_ROOT_BASE}/batches/${batchId}`,
+    `${VIDCLOUD_ROOT_BASE}/batch.php?id=${batchId}`,
+    `${VIDCLOUD_ROOT_BASE}/batch_details.php?id=${batchId}`,
+    `${VIDCLOUD_ROOT_BASE}/api.php?action=batch&id=${batchId}`,
   ];
 
   let rawData: any = null;
@@ -468,6 +480,11 @@ async function fetchVidcloudMultiStage(
       `${VIDCLOUD_API_BASE}/api.php?action=subject&id=${subj.id}`,
       `${VIDCLOUD_API_BASE}/get_subject.php?id=${subj.id}`,
       `${VIDCLOUD_API_BASE}/subject.php?id=${subj.id}`,
+      // Root-level patterns.
+      `${VIDCLOUD_ROOT_BASE}/subject/${subj.id}/topics`,
+      `${VIDCLOUD_ROOT_BASE}/subject/${subj.id}`,
+      `${VIDCLOUD_ROOT_BASE}/subject_topics.php?id=${subj.id}`,
+      `${VIDCLOUD_ROOT_BASE}/api.php?action=subject&id=${subj.id}`,
     ];
 
     let rawData: any = null;
@@ -510,6 +527,11 @@ async function fetchVidcloudMultiStage(
         `${VIDCLOUD_API_BASE}/api.php?action=topic&id=${t.id}`,
         `${VIDCLOUD_API_BASE}/get_topic.php?id=${t.id}`,
         `${VIDCLOUD_API_BASE}/topic.php?id=${t.id}`,
+        // Root-level patterns.
+        `${VIDCLOUD_ROOT_BASE}/topic/${t.id}/lectures`,
+        `${VIDCLOUD_ROOT_BASE}/topic/${t.id}`,
+        `${VIDCLOUD_ROOT_BASE}/topic_content.php?id=${t.id}`,
+        `${VIDCLOUD_ROOT_BASE}/api.php?action=topic&id=${t.id}`,
       ];
 
       let rawLectures: any[] = [];
