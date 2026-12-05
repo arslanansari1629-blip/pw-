@@ -1,10 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { cloudflare } from "@cloudflare/vite-plugin";
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react(), cloudflare()],
+  plugins: [react()],
   server: {
     host: true,
     port: 5173,
@@ -15,5 +14,9 @@ export default defineConfig({
     host: true,
     port: 4173,
     allowedHosts: true,
+  },
+  // Output the SPA build to dist/ (wrangler serves this as static assets).
+  build: {
+    outDir: "dist",
   },
 });

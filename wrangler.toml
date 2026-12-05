@@ -2,10 +2,13 @@ name = "pw"
 main = "src/worker.ts"
 compatibility_date = "2025-01-01"
 
-# Serve the built Vite client assets (dist/client) through the ASSETS binding.
-# The worker's env.ASSETS.fetch() serves these with SPA fallback to index.html.
+# Serve the built Vite SPA output (dist/) through the ASSETS binding.
+# not_found_handling = "single_page_application" makes wrangler serve
+# index.html for any path that doesn't match a real file, enabling
+# client-side routing (e.g. /batch/:id, /batches, /watch/:batchId/:lectureId).
 [assets]
-directory = "dist/client"
+directory = "dist"
+not_found_handling = "single-page-application"
 
 [observability]
 enabled = true
