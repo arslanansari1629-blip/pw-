@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getBatchLive, getSubjectByIds, type Batch, type Lecture } from "../data/catalog";
+import { buildPlayerUrl } from "../lib/player";
 import { PlayIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
 import { NotFound } from "./NotFound";
@@ -46,8 +47,6 @@ export function Watch() {
     if (lectureId.startsWith("t_")) {
       const parts = lectureId.split("_");
       const subjectId = parts[2] ?? "";
-      // For topic-sourced lectures, we use the sample subject generator
-      // (the live API returns different id formats).
       const subj = getSubjectByIds(batchId, subjectId, "");
       const out: FlatLecture[] = [];
       for (const c of subj.chapters) {
@@ -80,6 +79,17 @@ export function Watch() {
     setActive(currentIndex);
   }, [currentIndex]);
 
+  const current = flat[active] ?? flat[0];
+  const playerUrl = useMemo(() => {
+    if (!current || !batchId) return null;
+    return buildPlayerUrl({
+      batchId,
+      lecture: current.lec,
+      batchTitle: batch?.title,
+      subjectName: current.subject,
+    });
+  }, [current, batchId, batch]);
+
   if (state === "loading") {
     return (
       <DashboardLayout>
@@ -97,7 +107,8 @@ export function Watch() {
     return <NotFound />;
   }
 
-  const current = flat[active] ?? flat[0];
+  // Determine if the current lecture is a video with player metadata.
+  const isVideo = current?.lec.type === "video" && playerUrl;
 
   return (
     <DashboardLayout>
@@ -109,21 +120,71 @@ export function Watch() {
         <div className="watch" style={{ marginTop: 16 }}>
           <div>
             <div className="player">
-              <span className="player__big">
-                <PlayIcon size={30} />
-              </span>
-              <div className="player__note">
-                Now playing: <strong>{current.lec.title}</strong> — {current.subject} · {current.chapter}
-                <br />
-                <span style={{ color: "var(--muted)" }}>
-                  Sample video player. Connect your own video source / LMS here.
-                </span>
-              </div>
+              {isVideo && playerUrl ? (
+                <iframe
+                  className="player__iframe"
+                  src={playerUrl}
+                  title={current.lec.title}
+                  allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen"
+                  allowFullScreen
+                  frameBorder="0"
+                />
+              ) : (
+                <div className="player__placeholder">
+                  <span className="player__big">
+                    <PlayIcon size={30} />
+                  </span>
+                  <div className="player__note">
+                    {current?.lec.type === "notes"
+                      ? "📄 Notes — PDF lecture (download from the batch page)."
+                      : current?.lec.type === "dpp"
+                      ? "📝 DPP — Practice problems (download from the batch page)."
+                      : "Sample video player. Live video will load here when the API is available."}
+                  </div>
+                </div>
+              )}
             </div>
+
             <h1 style={{ fontSize: 24, margin: "18px 0 4px" }}>{current.lec.title}</h1>
             <p style={{ color: "var(--muted)", margin: 0 }}>
               {current.subject} · {current.chapter} · {current.lec.duration}
+              {!isVideo && " · Live video requires API access"}
             </p>
+
+            {/* Lecture thumbnail / faculty image */}
+            {current.lec.image && (
+              <img
+                src={current.lec.image}
+                alt=""
+                style={{
+                  width: "100%",
+                  maxHeight: 200,
+                  objectFit: "cover",
+                  borderRadius: "var(--radius)",
+                  marginTop: 12,
+                }}
+              />
+            )}
+
+            {/* Next / previous navigation */}
+            <div style={{ display: "flex", gap: 10, marginTop: 16, justifyContent: "space-between" }}>
+              <button
+                className="btn btn-ghost"
+                disabled={active <= 0}
+                onClick={() => setActive((i) => Math.max(0, i - 1))}
+                style={{ opacity: active <= 0 ? 0.4 : 1 }}
+              >
+                ← Previous
+              </button>
+              <button
+                className="btn btn-ghost"
+                disabled={active >= flat.length - 1}
+                onClick={() => setActive((i) => Math.min(flat.length - 1, i + 1))}
+                style={{ opacity: active >= flat.length - 1 ? 0.4 : 1 }}
+              >
+                Next →
+              </button>
+            </div>
           </div>
 
           <aside className="playlist">
@@ -142,6 +203,9 @@ export function Watch() {
                     {f.subject} · {f.lec.duration}
                   </span>
                 </span>
+                {f.lec.type === "video" && (
+                  <PlayIcon size={14} />
+                )}
               </button>
             ))}
           </aside>
@@ -150,5 +214,3 @@ export function Watch() {
     </DashboardLayout>
   );
 }
-
-

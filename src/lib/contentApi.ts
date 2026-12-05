@@ -71,6 +71,23 @@ export interface ApiLecture {
   duration: string;
   contentType: "video" | "notes" | "dpp" | "test";
   isDone?: boolean;
+
+  // ---- Video player metadata (from the PiMaxer player URL contract) ----
+  // These fields are present on video lectures and are required to build
+  // the player URL: /pw/player?bid=&sid=&vid=&tid=&subject_slug=&...
+  videoId?: string;
+  subjectId?: string;
+  topicId?: string;
+  subject_slug?: string;
+  topic_slug?: string;
+  teacher?: string;
+  faculty_image?: string;
+  image?: string;
+  urlType?: string;       // "penpencilvdo"
+  lecture_type?: string;  // "live"
+  isLive?: boolean;
+  batch_name?: string;
+  subject?: string;
 }
 
 // ---- Fetch helpers ---------------------------------------------------------
@@ -162,15 +179,30 @@ export async function fetchTopicLectures(
       ? data
       : data?.content ?? data?.lectures ?? data?.data ?? [];
     return arr.map((l) => {
-      const ct = String(l.contentType ?? l.type ?? "video").toLowerCase();
+      const ct = String(l.contentType ?? l.type ?? l.content_type ?? "video").toLowerCase();
       const type: ApiLecture["contentType"] =
         ct === "notes" ? "notes" : ct === "dpp" || ct === "dppnotes" ? "dpp" : ct === "test" ? "test" : "video";
       return {
-        id: String(l.id ?? l.lectureId ?? l._id ?? ""),
+        id: String(l.id ?? l.lectureId ?? l.videoId ?? l._id ?? ""),
         title: String(l.title ?? l.name ?? l.lectureTitle ?? "Lecture"),
         duration: String(l.duration ?? l.time ?? l.durationText ?? ""),
         contentType: type,
         isDone: Boolean(l.isDone ?? l.done ?? l.completed ?? false),
+        // Video player metadata — pass through every field the API returns
+        // so the Watch page can build a working player URL.
+        videoId: l.videoId ?? l.childId ?? l.scheduleId ?? l.id ?? undefined,
+        subjectId: l.subjectId ?? l.sid ?? l.subject_id ?? undefined,
+        topicId: l.topicId ?? l.tid ?? l.topic_id ?? undefined,
+        subject_slug: l.subject_slug ?? l.subjectSlug ?? undefined,
+        topic_slug: l.topic_slug ?? l.topicSlug ?? undefined,
+        teacher: l.teacher ?? l.faculty ?? undefined,
+        faculty_image: l.faculty_image ?? l.facultyImage ?? l.teacherImage ?? undefined,
+        image: l.image ?? l.thumbnail ?? l.thumbnailImage ?? undefined,
+        urlType: l.urlType ?? l.url_type ?? undefined,
+        lecture_type: l.type ?? l.lecture_type ?? l.lectureType ?? undefined,
+        isLive: l.isLive ?? l.is_live ?? undefined,
+        batch_name: l.batch_name ?? l.batchName ?? undefined,
+        subject: l.subject ?? undefined,
       };
     }).filter((l) => l.id);
   } catch {

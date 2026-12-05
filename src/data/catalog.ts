@@ -27,6 +27,22 @@ export interface Lecture {
   duration: string;
   type: LectureType;
   done?: boolean;
+
+  // ---- Video player metadata (from the PiMaxer player URL contract) ----
+  // Present on video lectures; used to build a working player URL.
+  videoId?: string;
+  subjectId?: string;
+  topicId?: string;
+  subject_slug?: string;
+  topic_slug?: string;
+  teacher?: string;
+  faculty_image?: string;
+  image?: string;
+  urlType?: string;
+  lecture_type?: string;
+  isLive?: boolean;
+  batch_name?: string;
+  subject?: string;
 }
 
 export interface Chapter {
@@ -238,6 +254,19 @@ function apiSubjectsToSubjects(
           duration: l.duration,
           type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
           done: l.isDone,
+          videoId: l.videoId,
+          subjectId: l.subjectId,
+          topicId: l.topicId,
+          subject_slug: l.subject_slug,
+          topic_slug: l.topic_slug,
+          teacher: l.teacher,
+          faculty_image: l.faculty_image,
+          image: l.image,
+          urlType: l.urlType,
+          lecture_type: l.lecture_type,
+          isLive: l.isLive,
+          batch_name: l.batch_name,
+          subject: l.subject,
         })),
       };
     });
@@ -366,6 +395,19 @@ export async function getSubjectLive(
         duration: l.duration,
         type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
         done: l.isDone,
+        videoId: l.videoId,
+        subjectId: l.subjectId,
+        topicId: l.topicId,
+        subject_slug: l.subject_slug,
+        topic_slug: l.topic_slug,
+        teacher: l.teacher,
+        faculty_image: l.faculty_image,
+        image: l.image,
+        urlType: l.urlType,
+        lecture_type: l.lecture_type,
+        isLive: l.isLive,
+        batch_name: l.batch_name,
+        subject: l.subject,
       }));
       chapters.push({ id: t.id, name: t.name, lectures });
     }
