@@ -26,6 +26,8 @@ import type { Lecture } from "../data/catalog";
 
 const VIDCLOUD_BASE = "https://vidcloud.eu.org/play.php";
 const NEXUS_BASE = "https://nexuslearnings.ai.studio/pw/player";
+const ARYAVIDYA_STREAM_BASE = "/api/aryavidya/stream";
+const ARYAVIDYA_RESOLVE_BASE = "/api/aryavidya/resolve";
 
 export interface PlayerUrlParams {
   batchId: string;
@@ -119,6 +121,25 @@ export function buildProxiedVideoUrl(videoUrl: string): string {
   } catch {
     return videoUrl;
   }
+}
+
+/**
+ * Build the AryaVidya proxied HLS stream URL.
+ * The AryaVidya resolve endpoint returns a signed m3u8 URL hosted on
+ * testwave.cc / pw.live / aryavidya.cc. This proxies it through the
+ * Cloudflare Worker (/api/aryavidya/stream?u=<signed_url>) so the
+ * browser can play it without CORS issues.
+ */
+export function buildAryaVidyaStreamUrl(streamUrl: string): string {
+  return `${ARYAVIDYA_STREAM_BASE}?u=${encodeURIComponent(streamUrl)}`;
+}
+
+/**
+ * Build the AryaVidya resolve URL. The Worker will solve the challenge,
+ * PoW, and decrypt the payload to return a signed m3u8 stream URL.
+ */
+export function buildAryaVidyaResolveUrl(videoId: string, batchId: string): string {
+  return `${ARYAVIDYA_RESOLVE_BASE}?video_id=${encodeURIComponent(videoId)}&batch_id=${encodeURIComponent(batchId)}`;
 }
 
 /** Simple slugify for fallback when the API doesn't provide a slug. */

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getBatchLive, type Batch, type Lecture } from "../data/catalog";
-import { buildVidcloudUrl, buildNexusUrl, buildProxiedVideoUrl } from "../lib/player";
+import { buildVidcloudUrl, buildNexusUrl, buildAryaVidyaStreamUrl } from "../lib/player";
+import { resolveAryaVidyaVideo } from "../lib/contentApi";
 import { PlayIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
 import { NotFound } from "./NotFound";
@@ -14,10 +15,20 @@ interface FlatLecture {
 
 type LoadState = "loading" | "ready" | "error";
 
+// Player modes
+type PlayerMode =
+  | { kind: "iframe"; url: string; label: string }
+  | { kind: "hls"; streamUrl: string; label: string }
+  | { kind: "none" };
+
 export function Watch() {
   const { batchId = "", lectureId = "" } = useParams();
   const [batch, setBatch] = useState<Batch | null>(null);
   const [state, setState] = useState<LoadState>("loading");
+  const [playerMode, setPlayerMode] = useState<PlayerMode>({ kind: "none" });
+  const [resolving, setResolving] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<{ destroy: () => void } | null>(null);
 
   // Fetch live batch content on mount / when batchId changes.
   useEffect(() => {
@@ -42,7 +53,6 @@ export function Watch() {
   const flat = useMemo<FlatLecture[]>(() => {
     if (!batch || state !== "ready") return [];
 
-    // All lectures come from the live API — flat list across all subjects.
     const out: FlatLecture[] = [];
     for (const s of batch.subjects) {
       for (const c of s.chapters) {
@@ -60,58 +70,131 @@ export function Watch() {
   );
   const [active, setActive] = useState(currentIndex);
 
-  // Keep the highlighted lecture in sync when navigating between lectures.
   useEffect(() => {
     setActive(currentIndex);
   }, [currentIndex]);
 
   const current = flat[active] ?? flat[0];
 
-  // Determine the best player URL for the current lecture.
-  // Priority: vidcloud (has direct video_url) → nexuslearnings → none.
-  const playerConfig = useMemo(() => {
-    if (!current || !batchId || current.lec.type !== "video") return null;
+  // Clean up HLS player on unmount or lecture change.
+  useEffect(() => {
+    return () => {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+    };
+  }, []);
 
-    // Primary: vidcloud player (includes direct video stream URL).
-    const vidcloudUrl = buildVidcloudUrl({
-      batchId,
-      lecture: current.lec,
-      batchTitle: batch?.title,
-      subjectName: current.subject,
-    });
-    if (vidcloudUrl) {
-      return {
-        kind: "iframe" as const,
-        url: vidcloudUrl,
-        label: "vidcloud player",
-        hasDirectStream: Boolean(current.lec.video_url),
-      };
+  // Resolve and play the video for the current lecture.
+  useEffect(() => {
+    if (!current || !batchId) return;
+    if (current.lec.type !== "video") {
+      setPlayerMode({ kind: "none" });
+      return;
     }
 
-    // Fallback: nexuslearnings player.
-    const nexusUrl = buildNexusUrl({
-      batchId,
-      lecture: current.lec,
-      batchTitle: batch?.title,
-      subjectName: current.subject,
-    });
-    if (nexusUrl) {
-      return {
-        kind: "iframe" as const,
-        url: nexusUrl,
-        label: "nexuslearnings player",
-        hasDirectStream: false,
-      };
+    // If we already have a direct video_url (vidcloud), build iframe player.
+    if (current.lec.video_url) {
+      const vidcloudUrl = buildVidcloudUrl({
+        batchId,
+        lecture: current.lec,
+        batchTitle: batch?.title,
+        subjectName: current.subject,
+      });
+      if (vidcloudUrl) {
+        setPlayerMode({ kind: "iframe", url: vidcloudUrl, label: "vidcloud player" });
+        return;
+      }
     }
 
-    return null;
-  }, [current, batchId, batch]);
+    // Try AryaVidya resolution if we have a video ID (findKey or id).
+    const videoId = current.lec.findKey ?? current.lec.videoId ?? current.lec.id;
+    if (videoId) {
+      setResolving(true);
+      setPlayerMode({ kind: "none" });
+      resolveAryaVidyaVideo(videoId, batchId)
+        .then((resolved) => {
+          if (resolved?.stream_url) {
+            const proxiedStreamUrl = buildAryaVidyaStreamUrl(resolved.stream_url);
+            setPlayerMode({
+              kind: "hls",
+              streamUrl: proxiedStreamUrl,
+              label: "AryaVidya player",
+            });
+          } else {
+            // AryaVidya resolve failed — try nexus fallback.
+            const nexusUrl = buildNexusUrl({
+              batchId,
+              lecture: current.lec,
+              batchTitle: batch?.title,
+              subjectName: current.subject,
+            });
+            if (nexusUrl) {
+              setPlayerMode({ kind: "iframe", url: nexusUrl, label: "nexuslearnings player" });
+            } else {
+              setPlayerMode({ kind: "none" });
+            }
+          }
+        })
+        .catch(() => {
+          const nexusUrl = buildNexusUrl({
+            batchId,
+            lecture: current.lec,
+            batchTitle: batch?.title,
+            subjectName: current.subject,
+          });
+          if (nexusUrl) {
+            setPlayerMode({ kind: "iframe", url: nexusUrl, label: "nexuslearnings player" });
+          } else {
+            setPlayerMode({ kind: "none" });
+          }
+        })
+        .finally(() => setResolving(false));
+    } else {
+      // No video ID — try nexus fallback.
+      const nexusUrl = buildNexusUrl({
+        batchId,
+        lecture: current.lec,
+        batchTitle: batch?.title,
+        subjectName: current.subject,
+      });
+      if (nexusUrl) {
+        setPlayerMode({ kind: "iframe", url: nexusUrl, label: "nexuslearnings player" });
+      } else {
+        setPlayerMode({ kind: "none" });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, batchId]);
 
-  // Proxied video URL for native playback (when a direct stream is available).
-  const proxiedVideoUrl = useMemo(() => {
-    if (!current?.lec.video_url) return null;
-    return buildProxiedVideoUrl(current.lec.video_url);
-  }, [current]);
+  // Attach HLS player when mode is HLS.
+  useEffect(() => {
+    if (playerMode.kind !== "hls" || !videoRef.current) return;
+    const video = videoRef.current;
+
+    // Clean up previous HLS instance.
+    hlsRef.current?.destroy();
+    hlsRef.current = null;
+
+    // Safari supports HLS natively.
+    if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      video.src = playerMode.streamUrl;
+      return;
+    }
+
+    // Use hls.js for other browsers.
+    import("hls.js").then((HlsModule) => {
+      const Hls = HlsModule.default;
+      if (Hls.isSupported() && videoRef.current) {
+        const hls = new Hls({ enableWorker: true });
+        hls.loadSource(playerMode.streamUrl);
+        hls.attachMedia(videoRef.current);
+        hlsRef.current = hls;
+      }
+    }).catch(() => {
+      // hls.js failed to load — try native.
+      video.src = playerMode.streamUrl;
+    });
+  }, [playerMode]);
 
   if (state === "loading") {
     return (
@@ -130,7 +213,8 @@ export function Watch() {
     return <NotFound />;
   }
 
-  const isVideo = current?.lec.type === "video" && playerConfig;
+  const isVideo = current?.lec.type === "video" && playerMode.kind !== "none";
+  const isResolving = resolving;
 
   return (
     <DashboardLayout>
@@ -142,14 +226,28 @@ export function Watch() {
         <div className="watch" style={{ marginTop: 16 }}>
           <div>
             <div className="player">
-              {isVideo && playerConfig ? (
+              {isResolving ? (
+                <div className="player__placeholder">
+                  <div className="spinner" style={{ width: 36, height: 36, border: "3px solid var(--line)", borderTopColor: "var(--brand)", borderRadius: "50%", margin: "0 auto", animation: "spin 0.8s linear infinite" }} />
+                  <div className="player__note">Resolving video stream…</div>
+                </div>
+              ) : isVideo && playerMode.kind === "iframe" ? (
                 <iframe
                   className="player__iframe"
-                  src={playerConfig.url}
+                  src={playerMode.url}
                   title={current.lec.title}
                   allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen"
                   allowFullScreen
                   frameBorder="0"
+                />
+              ) : isVideo && playerMode.kind === "hls" ? (
+                <video
+                  ref={videoRef}
+                  className="player__video"
+                  controls
+                  autoPlay
+                  playsInline
+                  poster={current.lec.video_img ?? current.lec.image ?? undefined}
                 />
               ) : (
                 <div className="player__placeholder">
@@ -170,7 +268,7 @@ export function Watch() {
             <h1 style={{ fontSize: 24, margin: "18px 0 4px" }}>{current.lec.title}</h1>
             <p style={{ color: "var(--muted)", margin: 0 }}>
               {current.subject} · {current.chapter} · {current.lec.duration}
-              {isVideo && playerConfig ? ` · ${playerConfig.label}` : ""}
+              {isVideo ? ` · ${playerMode.label}` : ""}
             </p>
 
             {/* Video thumbnail */}
@@ -188,8 +286,8 @@ export function Watch() {
               />
             )}
 
-            {/* Stream info (for debugging / transparency) */}
-            {proxiedVideoUrl && (
+            {/* Stream info */}
+            {playerMode.kind === "hls" && (
               <div
                 style={{
                   marginTop: 10,
@@ -204,7 +302,7 @@ export function Watch() {
                   whiteSpace: "nowrap",
                 }}
               >
-                📡 Stream: {proxiedVideoUrl}
+                📡 Stream: {playerMode.streamUrl}
               </div>
             )}
 

@@ -55,6 +55,11 @@ export interface Lecture {
   isLive?: boolean;
   batch_name?: string;
   subject?: string;
+  // AryaVidya fields
+  findKey?: string;
+  poster?: string;
+  is_live?: boolean;
+  schedule_id?: string;
 }
 
 export interface Chapter {
