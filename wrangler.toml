@@ -1,0 +1,11 @@
+name = "pw"
+main = "src/worker.ts"
+compatibility_date = "2025-01-01"
+
+# Serve the built Vite client assets (dist/client) through the ASSETS binding.
+# The worker's env.ASSETS.fetch() serves these with SPA fallback to index.html.
+[assets]
+directory = "dist/client"
+
+[observability]
+enabled = true

@@ -19,11 +19,21 @@
 // site stays fully functional.  When the API IS reachable, real content is
 // shown for every batch — no sample data is mixed in.
 //
-// The API base URL is configurable via VITE_PIMEXER_API (defaults to the
-// documented gateway).  Set it at build time or override at runtime.
+// Requests go through the same-origin /api/pimaxer/* proxy path, served by
+// the Cloudflare Worker (src/worker.ts). The Worker forwards each request
+// to https://api.pimaxer.in/v2/* server-side from Cloudflare's edge, which
+// avoids browser CORS restrictions and can reach the API from Cloudflare's
+// network even when the browser's direct connection would fail.
+//
+// The proxy base path is configurable via VITE_PIMEXER_API (defaults to
+// /api/pimaxer).  Set it at build time or override at runtime.
 // ---------------------------------------------------------------------------
 
-const DEFAULT_API_BASE = "https://api.pimaxer.in/v2";
+// The browser calls the same-origin /api/pimaxer/* proxy path, which the
+// Cloudflare Worker (src/worker.ts) forwards to https://api.pimaxer.in/v2/*
+// server-side from Cloudflare's edge. This avoids browser CORS issues and
+// reaches the API from Cloudflare's network path.
+const DEFAULT_API_BASE = "/api/pimaxer";
 
 export function getApiBase(): string {
   // Vite injects import.meta.env.VITE_* at build time.

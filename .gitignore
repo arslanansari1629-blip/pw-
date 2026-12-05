@@ -1,8 +1,11 @@
 # Dependencies
 node_modules/
 
-# Build output (Vercel builds this)
+# Build output (Vercel/Cloudflare builds this)
 dist/
+
+# Wrangler local state / deploy artifacts
+.wrangler/
 
 # TypeScript build artifacts
 *.tsbuildinfo
