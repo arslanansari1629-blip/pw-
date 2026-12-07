@@ -47,16 +47,15 @@ jobs:
 
       - name: Post deploy log to issue
         if: always()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            let log = '';
-            try { log = fs.readFileSync('/tmp/deploy-log.txt', 'utf8'); } catch(e) { log = 'No log found'; }
-            const title = `Deploy log: run ${{ github.run_id }} (${{ github.run_conclusion }})`;
-            await github.rest.issues.create({
-              owner: '${{ github.repository_owner }}',
-              repo: '${{ github.repository }}',
-              title: title,
-              body: '```\n' + log + '\n```\n\nCommit: ${{ github.sha }}\nBranch: ${{ github.ref }}'
-            });
+        run: |
+          if [ -f /tmp/deploy-log.txt ]; then
+            gh issue create \
+              --title "Deploy log: run ${{ github.run_id }} (${{ github.run_conclusion }})" \
+              --body "```$(cat /tmp/deploy-log.txt)```\n\nCommit: ${{ github.sha }}\nBranch: ${{ github.ref }}"
+          else
+            gh issue create \
+              --title "Deploy log: run ${{ github.run_id }} (${{ github.run_conclusion }})" \
+              --body "No deploy log found. Build or deploy step may have failed before reaching deploy."
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
