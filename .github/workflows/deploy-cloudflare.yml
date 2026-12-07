@@ -36,8 +36,20 @@ jobs:
           echo "=== wrangler whoami ==="
           npx wrangler whoami || true
           echo "=== deploying with verbose ==="
-          npx wrangler deploy --verbose --yes --account-id ${{ secrets.CLOUDFLARE_ACCOUNT_ID }} 2>&1
-          echo "EXIT_CODE: $?"
+          npx wrangler deploy --verbose --yes --account-id ${{ secrets.CLOUDFLARE_ACCOUNT_ID }} 2>&1 | tee /tmp/deploy-log.txt
+          EXIT_CODE=${PIPESTATUS[0]}
+          echo "EXIT_CODE: $EXIT_CODE"
+          echo "DEPLOY_EXIT_CODE=$EXIT_CODE" >> $GITHUB_OUTPUT
+          cat /tmp/deploy-log.txt
+          exit $EXIT_CODE
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Upload deploy log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-log
+          path: /tmp/deploy-log.txt
+          if-no-files-found: ignore
