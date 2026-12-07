@@ -348,96 +348,88 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
- * Direct khazana API endpoint probe using known IDs.
- * Tests khazana-specific paths mirroring the SPA route structure:
- *   /batch/{B}/khazana/subject/{S}/chapter/{C}/topic/{T}
- * with API prefixes /v1/, /v3/, /batch-service/v3/
- * Also tests batch-service schedules endpoint with chapter ID as tagId.
+ * Comprehensive khazana endpoint probe using the latest known IDs.
+ * Tests batch-service schedules with topic ID as tagId, khazana-specific
+ * paths, batch details khazana fields, and alternative API base paths.
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { probes: {}, workingEndpoints: [], ids: {} };
+  const report: any = { probes: {}, workingEndpoints: [], ids: {}, batchDetailsKhazana: null };
 
-  // Known IDs from user's khazana URLs
   const BID = "6acc6da838f6f1f44a229f61";
-  // Chemistry
-  const CHEM_SID = "698093f36215d94f99128b8b";
-  const CHEM_CID = "698093feb76dc69f323d1c26";
-  const CHEM_TID = "69809454a4cd915298d3225d";
-  // Physics
-  const PHYS_SID = "698093f28655f976c4f778be";
-  const PHYS_CID = "698093fd54cf6b7d7255d789";
+  const SID = "6adafb165d926185752f0aed";
+  const TID = "6ae7edea75ab4e057b725eca";
 
-  report.ids = { batch: BID, chemistry: { subject: CHEM_SID, chapter: CHEM_CID, topic: CHEM_TID }, physics: { subject: PHYS_SID, chapter: PHYS_CID } };
+  report.ids = { batch: BID, subject: SID, topic: TID };
 
-  // Build khazana-specific API path patterns mirroring SPA routes
   const patterns: { name: string; path: string }[] = [];
 
-  const prefixes = ["/v3/batches", "/v1/batches", "/batch-service/v3/batch-khazana"];
-  const suffixes = [
-    "khazana",
-    "khazana/subjects",
-    "khazana/subject",
-    "khazana/materials",
-    "materials",
-    "study-materials",
-    "resources",
-  ];
+  // 1. batch-service schedules with topic ID as tagId — many content types
+  const contentTypes = ["NOTES", "KHAZANA", "MATERIALS", "STUDY_MATERIALS", "RESOURCES", "CONTENTS", "STUDY", "MATERIAL", "ALL", "LECTURES", "PDF", "PDFS", "FILES", "DPP", "NOTES_MATERIALS", "KHAZANA_MATERIALS"];
+  for (const ct of contentTypes) {
+    patterns.push({
+      name: `schedules/ct=${ct}/tag=${TID}`,
+      path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${SID}/contents?skip=0&limit=50&contentType=${ct}&contentFilter=ALL&tagId=${TID}`,
+    });
+  }
 
-  // Batch-level
+  // 2. batch-service schedules without contentType (get all)
+  patterns.push({
+    name: `schedules/no-ct/tag=${TID}`,
+    path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${SID}/contents?skip=0&limit=50&tagId=${TID}`,
+  });
+  patterns.push({
+    name: `schedules/ct=ALL/tag=${TID}`,
+    path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${SID}/contents?skip=0&limit=50&contentType=ALL&contentFilter=ALL&tagId=${TID}`,
+  });
+
+  // 3. khazana-specific paths with new IDs
+  const prefixes = ["/v3/batches", "/v1/batches", "/batch-service/v3/batch-khazana"];
+  const khazanaSuffixes = [
+    `khazana`,
+    `khazana/subjects`,
+    `khazana/subject/${SID}`,
+    `khazana/subject/${SID}/chapter/${TID}`,
+    `khazana/subject/${SID}/topic/${TID}`,
+    `subject/${SID}/khazana`,
+    `subject/${SID}/khazana/topics`,
+    `subject/${SID}/khazana/materials`,
+    `subject/${SID}/topic/${TID}/khazana`,
+    `subject/${SID}/topic/${TID}/materials`,
+    `subject/${SID}/topic/${TID}/notes`,
+    `materials`,
+    `study-materials`,
+    `resources`,
+    `notes`,
+  ];
   for (const pre of prefixes) {
-    for (const suf of suffixes) {
+    for (const suf of khazanaSuffixes) {
       patterns.push({ name: `${pre}/${BID}/${suf}`, path: `${pre}/${BID}/${suf}` });
     }
   }
 
-  // Subject-level khazana (chemistry)
-  for (const pre of prefixes) {
-    patterns.push({ name: `${pre}/${BID}/khazana/subject/${CHEM_SID}`, path: `${pre}/${BID}/khazana/subject/${CHEM_SID}` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/khazana`, path: `${pre}/${BID}/subject/${CHEM_SID}/khazana` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/khazana/chapters`, path: `${pre}/${BID}/subject/${CHEM_SID}/khazana/chapters` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/khazana/topics`, path: `${pre}/${BID}/subject/${CHEM_SID}/khazana/topics` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/khazana/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/khazana/materials` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/materials` });
+  // 4. Alternative khazana base paths (not under /batches/)
+  const altBases = ["/v3/khazana", "/v1/khazana", "/khazana", "/v3/study-materials", "/v1/study-materials", "/v3/batch-khazana", "/v1/batch-khazana"];
+  for (const base of altBases) {
+    patterns.push({ name: `${base}/${BID}`, path: `${base}/${BID}` });
+    patterns.push({ name: `${base}/${BID}/subject/${SID}`, path: `${base}/${BID}/subject/${SID}` });
+    patterns.push({ name: `${base}/${BID}/subject/${SID}/topic/${TID}`, path: `${base}/${BID}/subject/${SID}/topic/${TID}` });
   }
 
-  // Chapter-level khazana (chemistry)
-  for (const pre of prefixes) {
-    patterns.push({ name: `${pre}/${BID}/khazana/subject/${CHEM_SID}/chapter/${CHEM_CID}`, path: `${pre}/${BID}/khazana/subject/${CHEM_SID}/chapter/${CHEM_CID}` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana/materials` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana/topics`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana/topics` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/materials` });
-  }
+  // 5. Check batch details for khazana fields
+  try {
+    const batchData = await aryavidyaGatewayGet(`/v3/batches/${BID}/details`);
+    const keys = Object.keys(batchData || {});
+    report.batchDetailsKeys = keys;
+    const khazanaKeys = keys.filter(k => k.toLowerCase().includes("khazana") || k.toLowerCase().includes("material") || k.toLowerCase().includes("resource") || k.toLowerCase().includes("note") || k.toLowerCase().includes("study"));
+    if (khazanaKeys.length > 0) {
+      report.batchDetailsKhazana = {};
+      for (const k of khazanaKeys) {
+        report.batchDetailsKhazana[k] = JSON.stringify(batchData[k]).slice(0, 500);
+      }
+    }
+  } catch { /* skip */ }
 
-  // Topic-level khazana (chemistry) — deepest level
-  for (const pre of prefixes) {
-    patterns.push({ name: `${pre}/${BID}/khazana/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}`, path: `${pre}/${BID}/khazana/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}/khazana`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}/khazana` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}/materials` });
-    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}` });
-  }
-
-  // batch-service schedules with chapter ID as tagId + khazana content types
-  const contentTypes = ["KHAZANA", "MATERIALS", "STUDY_MATERIALS", "RESOURCES", "CONTENTS", "STUDY", "MATERIAL", "ALL"];
-  for (const ct of contentTypes) {
-    patterns.push({
-      name: `batch-service/v3/batch-subject-schedules/${BID}/subject/${CHEM_SID}/contents?contentType=${ct}&tagId=${CHEM_CID}`,
-      path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${CHEM_SID}/contents?skip=0&limit=50&contentType=${ct}&contentFilter=ALL&tagId=${CHEM_CID}`,
-    });
-    patterns.push({
-      name: `batch-service/v3/batch-subject-schedules/${BID}/subject/${CHEM_SID}/contents?contentType=${ct}&tagId=${CHEM_TID}`,
-      path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${CHEM_SID}/contents?skip=0&limit=50&contentType=${ct}&contentFilter=ALL&tagId=${CHEM_TID}`,
-    });
-  }
-
-  // Physics chapter-level
-  for (const pre of prefixes) {
-    patterns.push({ name: `${pre}/${BID}/khazana/subject/${PHYS_SID}/chapter/${PHYS_CID}`, path: `${pre}/${BID}/khazana/subject/${PHYS_SID}/chapter/${PHYS_CID}` });
-    patterns.push({ name: `${pre}/${BID}/subject/${PHYS_SID}/chapter/${PHYS_CID}/khazana`, path: `${pre}/${BID}/subject/${PHYS_SID}/chapter/${PHYS_CID}/khazana` });
-    patterns.push({ name: `${pre}/${BID}/subject/${PHYS_SID}/chapter/${PHYS_CID}/materials`, path: `${pre}/${BID}/subject/${PHYS_SID}/chapter/${PHYS_CID}/materials` });
-  }
-
-  // Probe each pattern (limited concurrency to avoid 1102)
+  // Probe with concurrency limit
   const MAX_CONCURRENCY = 5;
   for (let i = 0; i < patterns.length; i += MAX_CONCURRENCY) {
     const batch = patterns.slice(i, i + MAX_CONCURRENCY);
