@@ -560,34 +560,69 @@ async function diagnoseAryaVidya(): Promise<Response> {
   const BID = "6acc6da838f6f1f44a229f61";
   const report: Record<string, any> = { timestamp: new Date().toISOString() };
 
-  // Test the gateway.
+  // Test the gateway — capture raw response.
   try {
-    const data = await aryavidyaGatewayGet(`/v3/batches/${BID}/details`);
-    report.gatewayBatch = {
-      status: "ok",
-      subjects: data?.subjects?.length ?? 0,
-      sampleSubject: data?.subjects?.[0] ?? null,
-    };
-  } catch (err: any) {
-    report.gatewayBatch = { error: err?.message ?? "fetch failed" };
-  }
-
-  // Test the play page (challenge).
-  try {
-    const res = await fetch(`${ARYAVIDYA_BASE}/play.php?video_id=test&batch_id=${BID}`, {
+    const metaData = xorEncode(`/v3/batches/${BID}/details`);
+    const url = `${ARYAVIDYA_BASE}/arshya/index.php?type=contents&metaData=${encodeURIComponent(metaData)}`;
+    const res = await fetch(url, {
       method: "GET",
-      headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/131 Mobile", "Referer": `${ARYAVIDYA_BASE}/` },
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+        "Referer": `${ARYAVIDYA_BASE}/`,
+        Accept: "application/json",
+      },
       redirect: "follow",
     });
-    const html = await res.text();
-    report.playPage = {
+    const rawText = await res.text();
+    report.gatewayRaw = {
       status: res.status,
-      hasChallenge: html.includes("Securing Player"),
-      hasJwtToken: html.includes("data-jwt-token"),
-      bodySnippet: html.slice(0, 300),
+      contentType: res.headers.get("content-type"),
+      bodySnippet: rawText.slice(0, 2000),
+      bodyLength: rawText.length,
     };
+    try {
+      const parsed = JSON.parse(rawText);
+      report.gatewayParsed = {
+        success: parsed.success,
+        hasData: parsed.data !== undefined,
+        dataType: typeof parsed.data,
+        keys: parsed.data ? Object.keys(parsed.data).slice(0, 20) : [],
+        subjectsCount: parsed.data?.subjects?.length ?? 0,
+        sampleSubject: parsed.data?.subjects?.[0] ?? null,
+      };
+    } catch {
+      report.gatewayParsed = { parseError: "Response is not JSON" };
+    }
   } catch (err: any) {
-    report.playPage = { error: err?.message ?? "fetch failed" };
+    report.gatewayRaw = { error: err?.message ?? "fetch failed" };
+  }
+
+  // Also test the full catalog chain: batch → topics → lectures.
+  try {
+    const batchData = await aryavidyaGatewayGet(`/v3/batches/${BID}/details`);
+    const subjects = batchData?.subjects ?? [];
+    report.catalogChain = { batchSubjects: subjects.length };
+
+    if (subjects.length > 0) {
+      const sid = subjects[0]._id || subjects[0].id;
+      const topicsData = await aryavidyaGatewayGet(`/v1/batches/${BID}/subject/${sid}/topics?page=1&limit=50`);
+      let topicArr = Array.isArray(topicsData) ? topicsData : (topicsData?.topics ?? topicsData?.list ?? []);
+      report.catalogChain.firstSubject = { id: sid, topics: topicArr.length };
+
+      if (topicArr.length > 0) {
+        const tid = topicArr[0]._id || topicArr[0].id;
+        const lecturesData = await aryavidyaGatewayGet(
+          `/batch-service/v3/batch-subject-schedules/${BID}/subject/${sid}/contents?skip=0&limit=50&contentType=LECTURES&contentFilter=ALL&tagId=${tid}`
+        );
+        const lecArr = Array.isArray(lecturesData) ? lecturesData : [];
+        report.catalogChain.firstTopic = { id: tid, lectures: lecArr.length };
+        if (lecArr.length > 0) {
+          report.catalogChain.sampleLecture = lecArr[0];
+        }
+      }
+    }
+  } catch (err: any) {
+    report.catalogChain = { error: err?.message ?? "chain failed" };
   }
 
   return corsResponse(200, JSON.stringify(report, null, 2));
