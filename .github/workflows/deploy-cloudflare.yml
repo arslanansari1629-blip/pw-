@@ -30,6 +30,20 @@ jobs:
         run: npm run build
 
       - name: Deploy to Cloudflare Workers
-        run: npx wrangler deploy --account-id ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        id: deploy
+        run: |
+          echo "=== wrangler version ==="
+          npx wrangler --version
+          echo "=== wrangler whoami ==="
+          CLOUDFLARE_API_TOKEN=${{ secrets.CLOUDFLARE_API_TOKEN }} npx wrangler whoami || true
+          echo "=== deploying ==="
+          npx wrangler deploy --account-id ${{ secrets.CLOUDFLARE_ACCOUNT_ID }} 2>&1 || {
+            echo "=== DEPLOY FAILED ==="
+            echo "CLOUDFLARE_API_TOKEN is set: $([ -n "$CLOUDFLARE_API_TOKEN" ] && echo yes || echo no)"
+            echo "CLOUDFLARE_ACCOUNT_ID is set: $([ -n "$CLOUDFLARE_ACCOUNT_ID" ] && echo yes || echo no)"
+            exit 1
+          }
+          echo "=== DEPLOY SUCCESS ==="
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
