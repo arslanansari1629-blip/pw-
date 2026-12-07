@@ -818,6 +818,153 @@ async function pwTopicContentDiscover(batchId: string, subjectId: string, topicI
  * Handles GET and POST, preserves query params and body.
  * Automatically retries with fallback CDN on failure.
  */
+
+/**
+ * Ultra-advanced PW topic content fetcher.
+ * Fetches ALL content items for a topic using the exact endpoints
+ * discovered from the PW content page inline JavaScript.
+ *
+ * Content types fetched:
+ *   - Lectures (videos):  v2/batches/{B}/subject/{S}/contents?contentType=videos&tag={T}
+ *   - Notes:              v2/batches/{B}/subject/{S}/contents?contentType=notes&tag={T}
+ *   - DPP PDFs:           v2/batches/{B}/subject/{S}/contents?contentType=DppNotes&tag={T}
+ *   - DPP Quiz:           test-service/tests/dpp?batchId={B}&batchSubjectId={S}&chapterId={T}
+ *   - DPP Videos:         v2/batches/{B}/subject/{S}/contents?contentType=DppVideos&tag={T}
+ *
+ * Each content type tries primary endpoint first, then fallback.
+ * Uses PenPencil API as primary, batch-service as fallback.
+ */
+async function pwTopicContentFetch(batchId: string, subjectId: string, topicId: string): Promise<Response> {
+  const PP = "https://api.penpencil.co";
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+    "Accept": "application/json",
+    "Referer": "https://nexuslearnings.ai.studio/pw/",
+  };
+
+  // Helper: fetch JSON with pagination support
+  async function fetchPaginated(url: string, maxPages: number = 5): Promise<any[]> {
+    const allItems: any[] = [];
+    for (let page = 1; page <= maxPages; page++) {
+      try {
+        const pageUrl = url.includes("page=") ? url.replace(/page=\d+/, `page=${page}`) : url + (url.includes("?") ? "&" : "?") + `page=${page}`;
+        const res = await fetch(pageUrl, { headers, redirect: "follow" });
+        if (!res.ok) break;
+        const text = await res.text();
+        const json = JSON.parse(text);
+        const data = json.data;
+        let items: any[] = [];
+        if (Array.isArray(data)) items = data;
+        else if (data) {
+          if (Array.isArray(data.list)) items = data.list;
+          else if (Array.isArray(data.contents)) items = data.contents;
+          else if (Array.isArray(data.topics)) items = data.topics;
+          else if (Array.isArray(data.schedules)) items = data.schedules;
+          else if (Array.isArray(data.lectures)) items = data.lectures;
+          else if (Array.isArray(data.items)) items = data.items;
+          else if (Array.isArray(data.tests)) items = data.tests;
+        }
+        if (items.length === 0) break;
+        allItems.push(...items);
+        // Stop if we got fewer items than the page limit (last page)
+        if (items.length < 20) break;
+      } catch { break; }
+    }
+    return allItems;
+  }
+
+  // Helper: fetch JSON without pagination
+  async function fetchJson(url: string): Promise<any[]> {
+    try {
+      const res = await fetch(url, { headers, redirect: "follow" });
+      if (!res.ok) return [];
+      const text = await res.text();
+      const json = JSON.parse(text);
+      const data = json.data;
+      if (Array.isArray(data)) return data;
+      if (data) {
+        if (Array.isArray(data.list)) return data.list;
+        if (Array.isArray(data.contents)) return data.contents;
+        if (Array.isArray(data.topics)) return data.topics;
+        if (Array.isArray(data.schedules)) return data.schedules;
+        if (Array.isArray(data.lectures)) return data.lectures;
+        if (Array.isArray(data.items)) return data.items;
+        if (Array.isArray(data.tests)) return data.tests;
+        if (Array.isArray(data)) return data;
+      }
+      if (Array.isArray(json)) return json;
+      return [];
+    } catch { return []; }
+  }
+
+  const report: any = {
+    batchId,
+    subjectId,
+    topicId,
+    lectures: [],
+    notes: [],
+    dppPdfs: [],
+    dppQuiz: [],
+    dppVideos: [],
+    counts: {},
+  };
+
+  // 1. LECTURES (videos)
+  // Primary: v2/batches/{B}/subject/{S}/contents?page=1&contentType=videos&tag={T}
+  // Fallback: batch-service/v3/.../contents?contentType=LECTURES&tagId={T}
+  report.lectures = await fetchPaginated(`${PP}/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=videos&tag=${topicId}`);
+  if (report.lectures.length === 0) {
+    report.lectures = await fetchJson(`${PP}/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=LECTURES&tagId=${topicId}`);
+  }
+  report.counts.lectures = report.lectures.length;
+
+  // 2. NOTES
+  // Primary: v2/batches/{B}/subject/{S}/contents?page=1&contentType=notes&tag={T}
+  // Fallback: batch-service/v3/.../contents?contentType=NOTES&tagId={T}
+  report.notes = await fetchPaginated(`${PP}/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=notes&tag=${topicId}`);
+  if (report.notes.length === 0) {
+    report.notes = await fetchJson(`${PP}/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=NOTES&tagId=${topicId}`);
+  }
+  report.counts.notes = report.notes.length;
+
+  // 3. DPP PDFs
+  // Primary: v2/batches/{B}/subject/{S}/contents?page=1&contentType=DppNotes&tag={T}
+  // Fallback: batch-service/v3/.../contents?contentType=DPP_PDF&tagId={T}
+  report.dppPdfs = await fetchPaginated(`${PP}/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DppNotes&tag=${topicId}`);
+  if (report.dppPdfs.length === 0) {
+    report.dppPdfs = await fetchJson(`${PP}/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=DPP_PDF&tagId=${topicId}`);
+  }
+  report.counts.dppPdfs = report.dppPdfs.length;
+
+  // 4. DPP QUIZ
+  // Primary: test-service/tests/dpp?batchId={B}&batchSubjectId={S}&chapterId={T}&isSubjective=false&page=1
+  // Fallback: v2/.../contents?contentType=exercises&tag={T}
+  report.dppQuiz = await fetchPaginated(`${PP}/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1`);
+  if (report.dppQuiz.length === 0) {
+    report.dppQuiz = await fetchPaginated(`${PP}/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=exercises&tag=${topicId}`);
+  }
+  report.counts.dppQuiz = report.dppQuiz.length;
+
+  // 5. DPP VIDEOS
+  // Primary: v2/batches/{B}/subject/{S}/contents?page=1&contentType=DppVideos&tag={T}
+  // Fallback: batch-service/v3/.../contents?contentType=DPP_VIDEOS&tagId={T}
+  report.dppVideos = await fetchPaginated(`${PP}/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DppVideos&tag=${topicId}`);
+  if (report.dppVideos.length === 0) {
+    report.dppVideos = await fetchJson(`${PP}/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=DPP_VIDEOS&tagId=${topicId}`);
+  }
+  report.counts.dppVideos = report.dppVideos.length;
+
+  // Sample of first lecture for inspection
+  if (report.lectures.length > 0) {
+    report.lectureSample = JSON.stringify(report.lectures[0]).slice(0, 1000);
+  }
+  if (report.notes.length > 0) {
+    report.noteSample = JSON.stringify(report.notes[0]).slice(0, 1000);
+  }
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
 async function pwApiProxy(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const prefix = '/api/pw/';
@@ -1885,6 +2032,21 @@ export default {
         catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_topic_content_discover_failed", message: err?.message ?? "failed" })); }
       }
       return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-topic-content/{batchId}/{subjectId}/{topicId}" }));
+    }
+
+    // --- PW topic content fetch: get ALL lecture items for a topic ---
+    // Format: /api/aryavidya/_pw-fetch-topic/{batchId}/{subjectId}/{topicId}
+    if (url.pathname.startsWith("/api/aryavidya/_pw-fetch-topic/")) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      // parts: ["api", "aryavidya", "_pw-fetch-topic", batchId, subjectId, topicId]
+      const bid = parts[3];
+      const sid = parts[4];
+      const tid = parts[5];
+      if (bid && sid && tid) {
+        try { return await pwTopicContentFetch(bid, sid, tid); }
+        catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_fetch_topic_failed", message: err?.message ?? "failed" })); }
+      }
+      return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-fetch-topic/{batchId}/{subjectId}/{topicId}" }));
     }
 
     // --- PW page-level discovery: extract inline JS API calls from a PW page ---
