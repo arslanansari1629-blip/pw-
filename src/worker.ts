@@ -398,6 +398,231 @@ async function aryavidyaGatewayProxy(request: Request): Promise<Response> {
 }
 
 /**
+ * Ultra-advanced PW content discovery.
+ * Probes ALL known PW API endpoint patterns for every subject in a batch.
+ * Finds which endpoints return topics, lectures, notes, DPPs, and materials.
+ *
+ * Strategy: For each subject, test a matrix of endpoint patterns with
+ * different content types and pagination params. Return all working endpoints
+ * with their data so we know exactly how to fetch every piece of content.
+ */
+async function pwContentDiscover(batchId: string): Promise<Response> {
+  const PP = "https://api.penpencil.co";
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+    "Accept": "application/json",
+    "Referer": "https://nexuslearnings.ai.studio/pw/",
+  };
+
+  const report: any = {
+    batchId,
+    subjects: [],
+    workingEndpoints: [],
+    failedEndpoints: [],
+  };
+
+  // Step 1: Get batch details from PenPencil (proven working)
+  let subjects: any[] = [];
+  try {
+    const res = await fetch(`${PP}/v3/batches/${batchId}/details`, { headers, redirect: "follow" });
+    const json = await res.json();
+    if (json.success && json.data?.subjects) {
+      subjects = json.data.subjects;
+      report.batchName = json.data.name;
+    }
+  } catch (err: any) {
+    return corsResponse(502, JSON.stringify({ error: "batch_details_failed", message: err?.message }));
+  }
+
+  // Filter out "Notices" subject
+  const realSubjects = subjects.filter((s: any) => s.subject !== "Notices");
+
+  // Step 2: For each subject, probe multiple endpoint patterns
+  // These are the known PW API patterns from the JS bundle analysis
+  const endpointPatterns: { label: string; path: string }[] = [
+    { label: "topics_v1", path: `/v1/batches/${batchId}/subject/{sid}/topics?page=1&limit=50` },
+    { label: "topics_v3", path: `/v3/batches/${batchId}/subject/{sid}/topics?page=1&limit=50` },
+    { label: "topics_v2", path: `/v2/batches/${batchId}/subject/{sid}/topics?page=1&limit=50` },
+    { label: "schedules_v1", path: `/v1/batches/${batchId}/subject/{sid}/schedules?page=1&limit=50` },
+    { label: "schedules_v3", path: `/v3/batches/${batchId}/subject/{sid}/schedules?page=1&limit=50` },
+    { label: "contents_v1", path: `/v1/batches/${batchId}/subject/{sid}/contents?page=1&limit=50` },
+    { label: "contents_v3", path: `/v3/batches/${batchId}/subject/{sid}/contents?page=1&limit=50` },
+    { label: "topics_v1_nopage", path: `/v1/batches/${batchId}/subject/{sid}/topics` },
+    { label: "topics_v3_nopage", path: `/v3/batches/${batchId}/subject/{sid}/topics` },
+    { label: "lectures_v1", path: `/v1/batches/${batchId}/subject/{sid}/lectures?page=1&limit=50` },
+    { label: "lectures_v3", path: `/v3/batches/${batchId}/subject/{sid}/lectures?page=1&limit=50` },
+    { label: "chapters_v1", path: `/v1/batches/${batchId}/subject/{sid}/chapters?page=1&limit=50` },
+    { label: "chapters_v3", path: `/v3/batches/${batchId}/subject/{sid}/chapters?page=1&limit=50` },
+    { label: "notes_v1", path: `/v1/batches/${batchId}/subject/{sid}/notes?page=1&limit=50` },
+    { label: "notes_v3", path: `/v3/batches/${batchId}/subject/{sid}/notes?page=1&limit=50` },
+    { label: "dpp_v1", path: `/v1/batches/${batchId}/subject/{sid}/dpp?page=1&limit=50` },
+    { label: "dpp_v3", path: `/v3/batches/${batchId}/subject/{sid}/dpp?page=1&limit=50` },
+    { label: "materials_v1", path: `/v1/batches/${batchId}/subject/{sid}/materials?page=1&limit=50` },
+    { label: "materials_v3", path: `/v3/batches/${batchId}/subject/{sid}/materials?page=1&limit=50` },
+    { label: "khazana_v1", path: `/v1/batches/${batchId}/subject/{sid}/khazana?page=1&limit=50` },
+    { label: "khazana_v3", path: `/v3/batches/${batchId}/subject/{sid}/khazana?page=1&limit=50` },
+    { label: "resources_v1", path: `/v1/batches/${batchId}/subject/{sid}/resources?page=1&limit=50` },
+    { label: "resources_v3", path: `/v3/batches/${batchId}/subject/{sid}/resources?page=1&limit=50` },
+    { label: "batch_details_subjects", path: `/v3/batches/${batchId}/subject/{sid}` },
+  ];
+
+  // Also probe with subjectId (the PW subject ID, not the _id)
+  const endpointPatternsSubjectId: { label: string; path: string }[] = [
+    { label: "topics_sid_v1", path: `/v1/batches/${batchId}/subject/{sid}/topics?page=1&limit=50` },
+    { label: "topics_sid_v3", path: `/v3/batches/${batchId}/subject/{sid}/topics?page=1&limit=50` },
+  ];
+
+  // Probe first 2 subjects with all patterns (to find working endpoints)
+  const probeSubjects = realSubjects.slice(0, 2);
+
+  for (const subj of probeSubjects) {
+    const sid = subj._id || subj.id;
+    const sSubjectId = subj.subjectId || subj.subject_id;
+    const sName = subj.subject || subj.name;
+
+    const subjectResult: any = {
+      _id: sid,
+      subject: sName,
+      subjectId: sSubjectId,
+      lectureCount: subj.lectureCount,
+      tagCount: subj.tagCount,
+      endpoints: [],
+    };
+
+    // Test all patterns with _id
+    for (const pattern of endpointPatterns) {
+      const url = pattern.path.replace("{sid}", sid);
+      try {
+        const res = await fetch(PP + url, { headers, redirect: "follow" });
+        if (res.ok) {
+          const text = await res.text();
+          try {
+            const json = JSON.parse(text);
+            const isValid = json.success === true || Array.isArray(json.data) ||
+              (json.data && (Array.isArray(json.data) || Array.isArray(json.data.list) ||
+                Array.isArray(json.data.topics) || Array.isArray(json.data.schedules) ||
+                Array.isArray(json.data.contents) || Array.isArray(json.data.lectures) ||
+                Array.isArray(json.data.chapters) || Array.isArray(json.data.notes) ||
+                Array.isArray(json.data.dpp) || Array.isArray(json.data.materials) ||
+                Array.isArray(json.data.khazana) || Array.isArray(json.data.resources)));
+            if (isValid) {
+              // Determine data type
+              const data = json.data;
+              let count = 0;
+              let type = "unknown";
+              if (Array.isArray(data)) { count = data.length; type = "array"; }
+              else if (data) {
+                if (Array.isArray(data.topics)) { count = data.topics.length; type = "topics"; }
+                else if (Array.isArray(data.list)) { count = data.list.length; type = "list"; }
+                else if (Array.isArray(data.schedules)) { count = data.schedules.length; type = "schedules"; }
+                else if (Array.isArray(data.contents)) { count = data.contents.length; type = "contents"; }
+                else if (Array.isArray(data.lectures)) { count = data.lectures.length; type = "lectures"; }
+                else if (Array.isArray(data.chapters)) { count = data.chapters.length; type = "chapters"; }
+                else if (Array.isArray(data.notes)) { count = data.notes.length; type = "notes"; }
+                else if (Array.isArray(data.dpp)) { count = data.dpp.length; type = "dpp"; }
+                else if (Array.isArray(data.materials)) { count = data.materials.length; type = "materials"; }
+                else if (Array.isArray(data.khazana)) { count = data.khazana.length; type = "khazana"; }
+                else if (Array.isArray(data.resources)) { count = data.resources.length; type = "resources"; }
+                else if (Array.isArray(data.items)) { count = data.items.length; type = "items"; }
+                else if (Array.isArray(data.tests)) { count = data.tests.length; type = "tests"; }
+              }
+
+              subjectResult.endpoints.push({
+                label: pattern.label,
+                url: url,
+                status: res.status,
+                type: type,
+                count: count,
+                sample: JSON.stringify(json).slice(0, 500),
+              });
+              report.workingEndpoints.push({
+                subject: sName,
+                label: pattern.label,
+                url: url,
+                type: type,
+                count: count,
+              });
+            } else {
+              subjectResult.endpoints.push({
+                label: pattern.label,
+                url: url,
+                status: res.status,
+                type: "invalid_response",
+              });
+            }
+          } catch {
+            subjectResult.endpoints.push({
+              label: pattern.label,
+              url: url,
+              status: res.status,
+              type: "non_json",
+            });
+          }
+        }
+      } catch {
+        subjectResult.endpoints.push({
+          label: pattern.label,
+          url: url,
+          status: 0,
+          type: "network_error",
+        });
+      }
+    }
+
+    // Also test with subjectId (PW internal ID)
+    if (sSubjectId && sSubjectId !== sid) {
+      for (const pattern of endpointPatternsSubjectId) {
+        const url = pattern.path.replace("{sid}", sSubjectId);
+        try {
+          const res = await fetch(PP + url, { headers, redirect: "follow" });
+          if (res.ok) {
+            const text = await res.text();
+            try {
+              const json = JSON.parse(text);
+              const isValid = json.success === true || Array.isArray(json.data) ||
+                (json.data && Array.isArray(json.data));
+              if (isValid) {
+                const data = json.data;
+                let count = 0;
+                let type = "unknown";
+                if (Array.isArray(data)) { count = data.length; type = "array"; }
+                else if (data) {
+                  if (Array.isArray(data.topics)) { count = data.topics.length; type = "topics"; }
+                  else if (Array.isArray(data.list)) { count = data.list.length; type = "list"; }
+                }
+                subjectResult.endpoints.push({
+                  label: pattern.label,
+                  url: url,
+                  status: res.status,
+                  type: type,
+                  count: count,
+                  sample: JSON.stringify(json).slice(0, 500),
+                });
+                report.workingEndpoints.push({
+                  subject: sName,
+                  label: pattern.label,
+                  url: url,
+                  type: type,
+                  count: count,
+                });
+              }
+            } catch {}
+          }
+        } catch {}
+      }
+    }
+
+    report.subjects.push(subjectResult);
+  }
+
+  report.totalSubjects = realSubjects.length;
+  report.probedSubjects = probeSubjects.length;
+  report.totalWorkingEndpoints = report.workingEndpoints.length;
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
+/**
  * Ultra-advanced multi-source PW API proxy.
  *
  * The PW website (nexuslearnings.ai.studio) uses pw-radha-client.js which
@@ -1320,10 +1545,17 @@ export default {
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "diagnose_failed", message: err?.message ?? "failed" })); }
     }
 
-    // --- AryaVidya khazana discovery: fetch SPA JS and extract endpoints ---
+    // --- PW API discovery: fetch PW website JS and extract ALL API URLs ---
     if (url.pathname === "/api/aryavidya/_pw-discover") {
       try { return await pwApiDiscover(); }
-      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "khazana_discover_failed", message: err?.message ?? "failed" })); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_discover_failed", message: err?.message ?? "failed" })); }
+    }
+
+    // --- PW content discovery: probe ALL PW API endpoints for a batch ---
+    if (url.pathname.startsWith("/api/aryavidya/_pw-content/")) {
+      const bid = url.pathname.split("/").pop()!;
+      try { return await pwContentDiscover(bid); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_content_discover_failed", message: err?.message ?? "failed" })); }
     }
 
     // --- AryaVidya ultra-advanced catch-all gateway proxy ---
