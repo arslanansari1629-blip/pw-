@@ -18,3 +18,4 @@ vite.config.d.ts
 
 # Intermediate fetched API responses (raw JSON -> generated src/data/nexusBatches.ts)
 raw/
+# Deploy trigger
