@@ -20,7 +20,6 @@ export function BatchDetail() {
   const [errorMsg, setErrorMsg] = useState("");
   const [subjectId, setSubjectId] = useState("");
 
-  // Fetch live batch content on mount / when id changes.
   useEffect(() => {
     let cancelled = false;
     setState("loading");
@@ -54,10 +53,10 @@ export function BatchDetail() {
   if (state === "loading") {
     return (
       <DashboardLayout>
-        <main className="wrap page">
-          <div style={{ padding: "60px 0", textAlign: "center" }}>
-            <div className="spinner" style={spinnerStyle} />
-            <p style={{ color: "var(--muted)", marginTop: 16 }}>Loading batch content from API…</p>
+        <main className="wrap av-main">
+          <div className="av-loader">
+            <div className="av-spinner" />
+            <p>Loading batch content…</p>
           </div>
         </main>
       </DashboardLayout>
@@ -67,16 +66,11 @@ export function BatchDetail() {
   if (state === "error" || !batch) {
     return (
       <DashboardLayout>
-        <main className="wrap page">
-          <div style={{ padding: "60px 0", textAlign: "center" }}>
-            <p style={{ color: "var(--red)", fontWeight: 700, fontSize: 18 }}>
-              Could not load batch content.
-            </p>
-            <p style={{ color: "var(--muted)", marginTop: 8 }}>{errorMsg}</p>
-            <p style={{ color: "var(--muted)", marginTop: 8, fontSize: 13 }}>
-              The content API is temporarily unavailable. Please try again in a few moments.
-            </p>
-            <Link to="/batches" className="btn btn-primary" style={{ marginTop: 16 }}>
+        <main className="wrap av-main">
+          <div className="av-error">
+            <p className="av-error__title">Could not load batch content.</p>
+            <p className="av-error__msg">{errorMsg}</p>
+            <Link to="/batches" className="av-btn av-btn--primary">
               Back to batches
             </Link>
           </div>
@@ -85,7 +79,6 @@ export function BatchDetail() {
     );
   }
 
-  const firstLecture = subject?.chapters[0]?.lectures[0];
   const totalLectures = batch.subjects.reduce(
     (a, s) => a + s.chapters.reduce((b, c) => b + c.lectures.length, 0),
     0
@@ -93,101 +86,98 @@ export function BatchDetail() {
 
   return (
     <DashboardLayout>
-      <main className="wrap page">
-        <Link to="/batches" style={{ color: "var(--muted)", fontWeight: 600, fontSize: 14 }}>
-          ← Back to batches
+      <main className="wrap av-main">
+        <Link to="/batches" className="av-back">
+          ← All batches
         </Link>
 
-        <div className="detail__hero" style={{ background: batch.gradient }}>
-          <span
-            style={{
-              background: "rgba(0,0,0,0.4)",
-              color: "#fff",
-              padding: "6px 12px",
-              borderRadius: 8,
-              fontSize: 12,
-              fontWeight: 800,
-              letterSpacing: "0.04em",
-              textTransform: "uppercase",
-            }}
-          >
-            {batch.tag} · {batch.exam}
-          </span>
-          <h1 style={{ color: "#14110a" }}>{batch.title}</h1>
-          <p style={{ color: "#2a230f" }}>{batch.description}</p>
-          <div style={{ marginTop: 12, color: "#2a230f", fontWeight: 700 }}>
-            <StarRating value={batch.rating} count={batch.students} /> students enrolled
-          </div>
-          <div style={{ marginTop: 8, color: "#2a230f", fontSize: 13, fontWeight: 600 }}>
-            {batch.subjects.length} subjects · {totalLectures} lectures
+        {/* Hero */}
+        <div className="av-hero">
+          <div className="av-hero__badge">{batch.tag} · {batch.exam}</div>
+          <h1 className="av-hero__title">{batch.title}</h1>
+          <p className="av-hero__desc">{batch.description}</p>
+          <div className="av-hero__stats">
+            <span className="av-hero__stat">
+              <strong>{batch.subjects.length}</strong> Subjects
+            </span>
+            <span className="av-hero__stat">
+              <strong>{totalLectures}</strong> Lectures
+            </span>
+            <span className="av-hero__stat">
+              <StarRating value={batch.rating} count={batch.students} />
+            </span>
           </div>
         </div>
 
         {/* Subject tabs */}
-        <div className="subjects">
+        <div className="av-tabs">
           {batch.subjects.map((s) => {
             const count = s.chapters.reduce((a, c) => a + c.lectures.length, 0);
             return (
               <button
                 key={s.id}
-                className={"subject" + (s.id === subject?.id ? " active" : "")}
+                className={"av-tab" + (s.id === subject?.id ? " active" : "")}
                 onClick={() => setSubjectId(s.id)}
               >
-                <span className="sb-ico">{s.icon}</span>
-                {s.name}
-                <span style={{ marginLeft: 4, fontSize: 11, opacity: 0.7 }}>({count})</span>
+                <span className="av-tab__name">{s.name}</span>
+                <span className="av-tab__count">{count}</span>
               </button>
             );
           })}
         </div>
 
-        {/* Chapters and lectures for the selected subject */}
-        {subject?.chapters.map((ch) => (
-          <div className="chapter" key={ch.id}>
-            <div className="chapter__head">
-              <span>{ch.name}</span>
-              <span className="cnt">{ch.lectures.length} lectures</span>
+        {/* Subject content */}
+        {subject && (
+          <div className="av-content">
+            <div className="av-content__head">
+              <h2 className="av-content__title">{subject.name}</h2>
+              <span className="av-content__count">
+                {subject.chapters.length} chapters ·{" "}
+                {subject.chapters.reduce((a, c) => a + c.lectures.length, 0)} lectures
+              </span>
             </div>
-            {ch.lectures.map((lec) => (
-              <Link
-                to={`/watch/${batch.id}/${lec.id}`}
-                className="lecture"
-                key={lec.id}
-              >
-                <span className="lecture__play">
-                  <PlayIcon size={18} />
-                </span>
-                <span className="lecture__main">
-                  <div className="lecture__title">
-                    {lec.done ? "✅ " : ""}
-                    {lec.title}
-                  </div>
-                  <div className="lecture__meta">{lec.duration}</div>
-                </span>
-                <span className={"lecture__type " + lec.type}>{TYPE_LABEL[lec.type]}</span>
-              </Link>
-            ))}
-          </div>
-        ))}
 
-        {firstLecture && (
-          <div style={{ textAlign: "center", marginTop: 26 }}>
-            <Link to={`/watch/${batch.id}/${firstLecture.id}`} className="btn btn-primary btn-lg">
-              <PlayIcon size={18} /> Start learning
-            </Link>
+            {subject.chapters.map((ch, idx) => (
+              <div className="av-chapter" key={ch.id}>
+                <div className="av-chapter__head">
+                  <span className="av-chapter__num">{idx + 1}</span>
+                  <span className="av-chapter__name">{ch.name}</span>
+                  <span className="av-chapter__cnt">{ch.lectures.length} lectures</span>
+                </div>
+                <div className="av-chapter__body">
+                  {ch.lectures.map((lec, leidx) => (
+                    <Link
+                      to={`/watch/${batch.id}/${lec.id}`}
+                      className="av-lecture"
+                      key={lec.id}
+                    >
+                      <span className="av-lecture__play">
+                        <PlayIcon size={16} />
+                      </span>
+                      <span className="av-lecture__main">
+                        <span className="av-lecture__title">
+                          {lec.done ? "✅ " : ""}
+                          {lec.title}
+                        </span>
+                        <span className="av-lecture__meta">
+                          {lec.duration || `Lecture ${leidx + 1}`}
+                        </span>
+                      </span>
+                      <span className={"av-lecture__type av-lecture__type--" + lec.type}>
+                        {TYPE_LABEL[lec.type] ?? "Video"}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ))}
+
+            {subject.chapters.length === 0 && (
+              <div className="av-empty">No chapters available for this subject.</div>
+            )}
           </div>
         )}
       </main>
     </DashboardLayout>
   );
 }
-
-const spinnerStyle: React.CSSProperties = {
-  width: 36,
-  height: 36,
-  border: "3px solid var(--line)",
-  borderTopColor: "var(--brand)",
-  borderRadius: "50%",
-  margin: "0 auto",
-  animation: "spin 0.8s linear infinite",
-};
