@@ -30,6 +30,7 @@ jobs:
         run: npm run build
 
       - name: Deploy to Cloudflare Workers
+        id: deploy
         run: |
           echo "=== wrangler version ==="
           npx wrangler --version
@@ -39,12 +40,19 @@ jobs:
           npx wrangler deploy --verbose --yes --account-id ${{ secrets.CLOUDFLARE_ACCOUNT_ID }} 2>&1 | tee /tmp/deploy-log.txt
           EXIT_CODE=${PIPESTATUS[0]}
           echo "EXIT_CODE: $EXIT_CODE"
-          echo "DEPLOY_EXIT_CODE=$EXIT_CODE" >> $GITHUB_OUTPUT
-          cat /tmp/deploy-log.txt
           exit $EXIT_CODE
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Show deploy log
+        if: always()
+        run: |
+          echo "## Deploy Log Output" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          cat /tmp/deploy-log.txt 2>/dev/null || echo "No deploy log found"
+          echo '```' >> $GITHUB_STEP_SUMMARY
 
       - name: Upload deploy log
         if: always()
