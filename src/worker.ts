@@ -370,12 +370,38 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
- * Discover khazana API endpoints by fetching the AryaVidya SPA's JS bundles.
- * Performs multiple extraction strategies: context around khazana occurrences,
- * all API-like paths, .php endpoints, route definitions, and fetch calls.
+ * Discover khazana API endpoints by fetching and deobfuscating the AryaVidya SPA's JS.
+ * The JS uses string-table obfuscation (b12mb.Pfheb(865) etc.). This fetches the
+ * full script.js, extracts the string array, decodes it with the XOR key, and
+ * searches for khazana API endpoint patterns in the decoded output.
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { spaHtml: "", jsBundles: [], khazanaMatches: [], apiPaths: [], khazanaContext: [] };
+  const report: any = { spaHtml: "", jsBundles: [], khazanaMatches: [], apiPaths: [], khazanaContext: [], decodedApiPaths: [], deobfuscated: [] };
+
+  // XOR key from the gateway
+  const XOR_KEY = "fgsbhv235793853rifjb";
+
+  // XOR decode a string using the key (byte-by-byte, repeating key)
+  function xorDecode(str: string, key: string): string {
+    const out: number[] = [];
+    for (let i = 0; i < str.length; i++) {
+      out.push(str.charCodeAt(i) ^ key.charCodeAt(i % key.length));
+    }
+    return String.fromCharCode(...out);
+  }
+
+  // Try to decode a base64+XOR encoded string
+  function tryDecodeBase64Xor(str: string): string | null {
+    try {
+      const decoded = atob(str);
+      // Try XOR with the key
+      try { return xorDecode(decoded, XOR_KEY); } catch { /* */ }
+      return decoded;
+    } catch {
+      try { return xorDecode(str, XOR_KEY); } catch { /* */ }
+      return null;
+    }
+  }
 
   // Step 1: Fetch the SPA HTML
   try {
@@ -423,38 +449,55 @@ async function khazanaDiscover(): Promise<Response> {
           if (report.khazanaContext.length > 40) break;
         }
 
-        // Strategy B: Extract all API-like path strings
-        const apiPathRegex = /["'`](\/[a-zA-Z0-9_\-/]+\.[a-z]+(?:\?[^"'`]*)?|\/[a-zA-Z0-9_\-/]+(?:\/[a-zA-Z0-9_\-]+)+)["'`]/gi;
-        while ((m = apiPathRegex.exec(jsText)) !== null) {
-          const p = m[1];
-          if (
-            (p.includes("/v1/") || p.includes("/v3/") || p.includes("/batch-service/") ||
-             p.includes(".php") || p.includes("api") || p.includes("khazana") ||
-             p.includes("materials") || p.includes("resources") || p.includes("contents")) &&
-            p.length < 200
-          ) {
-            report.apiPaths.push({ source, path: p });
+        // Strategy B: Extract all string literals and try to decode them
+        // Find all quoted strings (single, double, template)
+        const stringRegex = /(?:["'`])((?:[^"'`\\]|\\.){2,500})(?:["'`])/g;
+        const decodedStrings: string[] = [];
+        while ((m = stringRegex.exec(jsText)) !== null) {
+          const raw = m[1];
+          // Try base64+XOR decode
+          const decoded = tryDecodeBase64Xor(raw);
+          if (decoded && decoded.length > 1 && decoded.length < 300) {
+            decodedStrings.push(decoded);
+            // Check if decoded string looks like an API path
+            if (decoded.startsWith("/") && (decoded.includes("batch") || decoded.includes("khazana") || decoded.includes("subject") || decoded.includes("material") || decoded.includes("content") || decoded.includes("v1") || decoded.includes("v3"))) {
+              report.decodedApiPaths.push({ source, path: decoded, original: raw.slice(0, 50) });
+            }
+          }
+          // Also check the raw string itself
+          if (raw.startsWith("/") && (raw.includes("khazana") || raw.includes("batch") || raw.includes("subject") || raw.includes("material")) && raw.length < 200) {
+            report.apiPaths.push({ source, path: raw });
+          }
+        }
+        report.deobfuscated = report.deobfuscated.concat(decodedStrings.filter((s: string) => s.includes("khazana") || s.includes("batch") || s.includes("material") || s.includes("content") || s.startsWith("/")));
+
+        // Strategy C: Extract the string array (large array of strings/encoded values)
+        // Look for patterns like: const xxx = ["...", "...", ...] or [123, 456, ...]
+        const arrayRegex = /\[\s*((?:"[^"]*"|'[^']*'|`[^`]*`|\d+|[a-fA-F0-9]{4,})\s*(?:,\s*(?:"[^"]*"|'[^']*'|`[^`]*`|\d+|[a-fA-F0-9]{4,})\s*)*)\]/g;
+        while ((m = arrayRegex.exec(jsText)) !== null) {
+          const arrContent = m[1];
+          // Try to extract individual strings and decode them
+          const innerStrings = arrContent.match(/["'`]([^"'`]{2,200})["'`]/g) || [];
+          for (const s of innerStrings) {
+            const cleaned = s.replace(/^["'`]|["'`]$/g, "");
+            const decoded = tryDecodeBase64Xor(cleaned);
+            if (decoded && decoded.startsWith("/") && decoded.length < 200) {
+              report.decodedApiPaths.push({ source, path: decoded, original: cleaned.slice(0, 50) });
+            }
           }
         }
 
-        // Strategy C: All string literals containing khazana
+        // Strategy D: All string literals containing khazana
         const stringKhazanaRegex = /["'`]([^"'`]{0,100}khazana[^"'`]{0,100})["'`]/gi;
         while ((m = stringKhazanaRegex.exec(jsText)) !== null) {
           report.khazanaMatches.push({ source, match: m[1] });
         }
 
-        // Strategy D: Function/variable names with khazana
-        const idKhazanaRegex = /(function\s+\w*khazana\w*|const\s+\w*khazana\w*|let\s+\w*khazana\w*|var\s+\w*khazana\w*|khazana[A-Z]\w*)/gi;
-        while ((m = idKhazanaRegex.exec(jsText)) !== null) {
-          report.khazanaMatches.push({ source, type: "identifier", match: m[0] });
-        }
-
-        // Strategy E: fetch/axios calls near khazana
-        const fetchKhazanaRegex = /(fetch|axios\.\w+|\.get|\.post|\.request|url\s*:\s*)\s*[^,;]{0,200}khazana/gi;
-        while ((m = fetchKhazanaRegex.exec(jsText)) !== null) {
-          const start = Math.max(0, m.index - 80);
-          const end = Math.min(jsText.length, m.index + 200);
-          report.khazanaMatches.push({ source, type: "fetch-call", context: jsText.slice(start, end) });
+        // Strategy E: Look for route regex patterns (already visible in context)
+        // Extract all regex patterns that contain khazana
+        const routeRegex = /(\/\\?[\/a-zA-Z0-9_*+?:()\\[\]^${}|.-]*khazana[a-zA-Z0-9_*+?:()\\[\]^${}|.\/-]*)/gi;
+        while ((m = routeRegex.exec(jsText)) !== null) {
+          report.khazanaMatches.push({ source, type: "route-regex", match: m[1] });
         }
 
         // Strategy F: All .php endpoint references
@@ -464,13 +507,28 @@ async function khazanaDiscover(): Promise<Response> {
           if (p.length < 100) report.apiPaths.push({ source, path: p });
         }
 
-        // Strategy G: Route/path definitions
-        const routeRegex = /(?:path|route|url|endpoint|api)\s*[:=]\s*["'`]([^"'`]{3,150})["'`]/gi;
-        while ((m = routeRegex.exec(jsText)) !== null) {
+        // Strategy G: Look for fetch/XHR calls with URL patterns
+        // Match: fetch("..."), url:"...", or $.ajax({url:"..."})
+        const fetchRegex = /(?:fetch|url|href|src)\s*[:=]\s*["'`]([^"'`]{3,200})["'`]/gi;
+        while ((m = fetchRegex.exec(jsText)) !== null) {
           const p = m[1];
-          if (p.startsWith("/") && (p.includes("batch") || p.includes("subject") || p.includes("khazana") || p.includes("material") || p.includes("content"))) {
+          if (p.startsWith("/") && (p.includes("batch") || p.includes("khazana") || p.includes("subject") || p.includes("material") || p.includes("content") || p.includes("v1") || p.includes("v3") || p.includes(".php"))) {
             report.apiPaths.push({ source, path: p });
           }
+        }
+
+        // Strategy H: Look for template literal patterns with khazana
+        // Match: `/v3/batches/${x}/khazana` or similar
+        const templateRegex = /`([^`]{0,150}khazana[^`]{0,150})`/gi;
+        while ((m = templateRegex.exec(jsText)) !== null) {
+          report.khazanaMatches.push({ source, type: "template", match: m[1] });
+        }
+
+        // Strategy I: Look for API path construction patterns
+        // Match: "/v3/batches/" + ... or `/v1/` + ...
+        const apiConcatRegex = /["'`](\/(?:v[13]|batch-service)\/[^"'`]{0,100})["'`]/gi;
+        while ((m = apiConcatRegex.exec(jsText)) !== null) {
+          report.apiPaths.push({ source, path: m[1] });
         }
       } catch { /* skip bundle */ }
     }
@@ -488,6 +546,13 @@ async function khazanaDiscover(): Promise<Response> {
     report.apiPaths = report.apiPaths.filter((p: any) => {
       if (seenPaths.has(p.path)) return false;
       seenPaths.add(p.path);
+      return true;
+    });
+
+    const seenDecoded = new Set<string>();
+    report.decodedApiPaths = report.decodedApiPaths.filter((p: any) => {
+      if (seenDecoded.has(p.path)) return false;
+      seenDecoded.add(p.path);
       return true;
     });
   } catch (err: any) {
