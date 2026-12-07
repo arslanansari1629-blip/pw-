@@ -1,6 +1,7 @@
 name = "pw"
 main = "src/worker.ts"
 compatibility_date = "2025-01-01"
+account_id = "a247dd5837e2db0fc98ce1d1635eaa96"
 
 # Serve the built Vite SPA output (dist/) through the ASSETS binding.
 # not_found_handling = "single_page_application" makes wrangler serve
