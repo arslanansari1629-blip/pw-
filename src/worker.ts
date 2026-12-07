@@ -648,121 +648,152 @@ async function pwTopicContentDiscover(batchId: string, subjectId: string, topicI
     subjectId,
     topicId,
     workingEndpoints: [],
+    fullTopicsResponse: null,
   };
 
-  // Generate all endpoint patterns to test
-  const bases = [
-    { base: PP, label: "penpencil" },
-    { base: S4, label: "s4cdn" },
-  ];
+  // Helper: test a URL and record if it returns valid content
+  async function testUrl(baseLabel: string, label: string, url: string) {
+    try {
+      const res = await fetch(url, { headers, redirect: "follow" });
+      if (res.ok) {
+        const text = await res.text();
+        try {
+          const json = JSON.parse(text);
+          const data = json.data;
+          let count = 0;
+          let type = "unknown";
+          let items: any[] = [];
 
-  const pathTemplates: { label: string; path: string }[] = [
-    // Topic-specific content endpoints
-    { label: "topic_contents_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/contents?page=1&limit=50` },
-    { label: "topic_contents_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/contents?page=1&limit=50` },
-    { label: "topic_lectures_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/lectures?page=1&limit=50` },
-    { label: "topic_lectures_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/lectures?page=1&limit=50` },
-    { label: "topic_schedule_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/schedule?page=1&limit=50` },
-    { label: "topic_schedule_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/schedule?page=1&limit=50` },
-    { label: "topic_notes_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/notes?page=1&limit=50` },
-    { label: "topic_notes_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/notes?page=1&limit=50` },
-    { label: "topic_dpp_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/dpp?page=1&limit=50` },
-    { label: "topic_dpp_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/dpp?page=1&limit=50` },
-    { label: "topic_materials_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/materials?page=1&limit=50` },
-    { label: "topic_materials_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/materials?page=1&limit=50` },
-    { label: "topic_resources_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/resources?page=1&limit=50` },
-    { label: "topic_resources_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/resources?page=1&limit=50` },
-
-    // Subject-level content with tagId filter
-    { label: "subject_contents_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_contents_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_schedules_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/schedules?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_schedules_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/schedules?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_lectures_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/lectures?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_lectures_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/lectures?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_notes_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/notes?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_notes_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/notes?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_dpp_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/dpp?page=1&limit=50&tagId=${topicId}` },
-    { label: "subject_dpp_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/dpp?page=1&limit=50&tagId=${topicId}` },
-
-    // Content type filter variations
-    { label: "subject_contents_LECTURES_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=LECTURES&tagId=${topicId}` },
-    { label: "subject_contents_LECTURES_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=LECTURES&tagId=${topicId}` },
-    { label: "subject_contents_NOTES_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=NOTES&tagId=${topicId}` },
-    { label: "subject_contents_NOTES_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=NOTES&tagId=${topicId}` },
-    { label: "subject_contents_DPP_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=DPP&tagId=${topicId}` },
-    { label: "subject_contents_DPP_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=DPP&tagId=${topicId}` },
-
-    // Batch-service style endpoints
-    { label: "batch_service_schedules_v3", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=50&contentType=LECTURES&contentFilter=ALL&tagId=${topicId}` },
-    { label: "batch_service_schedules_notes", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=50&contentType=NOTES&contentFilter=ALL&tagId=${topicId}` },
-    { label: "batch_service_schedules_dpp", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=50&contentType=DPP&contentFilter=ALL&tagId=${topicId}` },
-
-    // Topic details endpoint
-    { label: "topic_details_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}` },
-    { label: "topic_details_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}` },
-
-    // Flat topic list with all data
-    { label: "topics_with_content_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50` },
-    { label: "topics_with_content_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50` },
-  ];
-
-  // Test each base + path combination
-  for (const baseInfo of bases) {
-    for (const template of pathTemplates) {
-      const url = baseInfo.base + template.path;
-      try {
-        const res = await fetch(url, { headers, redirect: "follow" });
-        if (res.ok) {
-          const text = await res.text();
-          try {
-            const json = JSON.parse(text);
-            const data = json.data;
-            let count = 0;
-            let type = "unknown";
-            let items: any[] = [];
-
-            if (Array.isArray(data)) {
-              count = data.length;
-              type = "array";
-              items = data;
-            } else if (data) {
-              if (Array.isArray(data.topics)) { count = data.topics.length; type = "topics"; items = data.topics; }
-              else if (Array.isArray(data.list)) { count = data.list.length; type = "list"; items = data.list; }
-              else if (Array.isArray(data.schedules)) { count = data.schedules.length; type = "schedules"; items = data.schedules; }
-              else if (Array.isArray(data.contents)) { count = data.contents.length; type = "contents"; items = data.contents; }
-              else if (Array.isArray(data.lectures)) { count = data.lectures.length; type = "lectures"; items = data.lectures; }
-              else if (Array.isArray(data.chapters)) { count = data.chapters.length; type = "chapters"; items = data.chapters; }
-              else if (Array.isArray(data.notes)) { count = data.notes.length; type = "notes"; items = data.notes; }
-              else if (Array.isArray(data.dpp)) { count = data.dpp.length; type = "dpp"; items = data.dpp; }
-              else if (Array.isArray(data.materials)) { count = data.materials.length; type = "materials"; items = data.materials; }
-              else if (Array.isArray(data.khazana)) { count = data.khazana.length; type = "khazana"; items = data.khazana; }
-              else if (Array.isArray(data.resources)) { count = data.resources.length; type = "resources"; items = data.resources; }
-              else if (Array.isArray(data.items)) { count = data.items.length; type = "items"; items = data.items; }
-              else if (Array.isArray(data.tests)) { count = data.tests.length; type = "tests"; items = data.tests; }
-              else { type = "object"; count = 1; }
-            }
-
-            // Only record if there's actual content
-            if (count > 0 || (data && !Array.isArray(data))) {
-              const sample = items.length > 0 ? JSON.stringify(items[0]).slice(0, 800) : JSON.stringify(data).slice(0, 800);
-              report.workingEndpoints.push({
-                base: baseInfo.label,
-                label: template.label,
-                url: url,
-                status: res.status,
-                type: type,
-                count: count,
-                sample: sample,
-              });
-            }
-          } catch {
-            // Non-JSON response
+          if (Array.isArray(data)) {
+            count = data.length;
+            type = "array";
+            items = data;
+          } else if (data) {
+            if (Array.isArray(data.topics)) { count = data.topics.length; type = "topics"; items = data.topics; }
+            else if (Array.isArray(data.list)) { count = data.list.length; type = "list"; items = data.list; }
+            else if (Array.isArray(data.schedules)) { count = data.schedules.length; type = "schedules"; items = data.schedules; }
+            else if (Array.isArray(data.contents)) { count = data.contents.length; type = "contents"; items = data.contents; }
+            else if (Array.isArray(data.lectures)) { count = data.lectures.length; type = "lectures"; items = data.lectures; }
+            else if (Array.isArray(data.chapters)) { count = data.chapters.length; type = "chapters"; items = data.chapters; }
+            else if (Array.isArray(data.notes)) { count = data.notes.length; type = "notes"; items = data.notes; }
+            else if (Array.isArray(data.dpp)) { count = data.dpp.length; type = "dpp"; items = data.dpp; }
+            else if (Array.isArray(data.materials)) { count = data.materials.length; type = "materials"; items = data.materials; }
+            else if (Array.isArray(data.khazana)) { count = data.khazana.length; type = "khazana"; items = data.khazana; }
+            else if (Array.isArray(data.resources)) { count = data.resources.length; type = "resources"; items = data.resources; }
+            else if (Array.isArray(data.items)) { count = data.items.length; type = "items"; items = data.items; }
+            else if (Array.isArray(data.tests)) { count = data.tests.length; type = "tests"; items = data.tests; }
+            else if (Array.isArray(data.data)) { count = data.data.length; type = "nested_data"; items = data.data; }
+            else { type = "object"; count = 1; }
           }
-        }
-      } catch {
-        // Network error, skip
+
+          if (count > 0 || (data && !Array.isArray(data))) {
+            const sample = items.length > 0 ? JSON.stringify(items[0]).slice(0, 800) : JSON.stringify(data).slice(0, 800);
+            report.workingEndpoints.push({
+              base: baseLabel,
+              label: label,
+              url: url,
+              status: res.status,
+              type: type,
+              count: count,
+              sample: sample,
+            });
+          }
+        } catch {}
       }
+    } catch {}
+  }
+
+  // Step 1: Fetch the FULL topics response and store it — check if topics have embedded lecture data
+  try {
+    const topicsRes = await fetch(`${PP}/v1/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50`, { headers, redirect: "follow" });
+    if (topicsRes.ok) {
+      const text = await topicsRes.text();
+      const json = JSON.parse(text);
+      report.fullTopicsResponse = JSON.stringify(json).slice(0, 3000);
+      // Check if any topic has embedded schedules/contents/lectures
+      const topics = json.data;
+      if (Array.isArray(topics)) {
+        const targetTopic = topics.find((t: any) => t._id === topicId);
+        if (targetTopic) {
+          report.targetTopicFull = targetTopic;
+          // Check all keys in the topic object
+          report.targetTopicKeys = Object.keys(targetTopic);
+        }
+      }
+    }
+  } catch {}
+
+  // Step 2: Test many parameter name variations for schedule/content endpoints
+  const paramNames = ["tagId", "chapterId", "topicId", "topic", "chapter", "tag", "chapter_id", "topic_id", "batchSubjectId", "batchSubject"];
+  const endpointTypes = ["schedules", "schedule", "contents", "content", "lectures", "lecture", "chapters", "chapter"];
+  const contentTypes = ["LECTURES", "NOTES", "DPP", "VIDEO", "BATCH_SCHEDULE_VIDEO", "pdf", "PDF", "MATERIALS", "ALL", ""];
+  const versions = ["v1", "v3"];
+
+  let testCount = 0;
+  const maxTests = 120; // Limit to avoid too many requests
+
+  for (const v of versions) {
+    for (const et of endpointTypes) {
+      for (const param of paramNames) {
+        if (testCount >= maxTests) return corsResponse(200, JSON.stringify(report, null, 2));
+        const url = `${PP}/${v}/batches/${batchId}/subject/${subjectId}/${et}?page=1&limit=50&${param}=${topicId}`;
+        await testUrl("penpencil", `${v}/${et}/${param}`, url);
+        testCount++;
+      }
+    }
+  }
+
+  // Step 3: Test content type variations on the schedules endpoint
+  for (const v of versions) {
+    for (const ct of contentTypes) {
+      if (testCount >= maxTests) return corsResponse(200, JSON.stringify(report, null, 2));
+      const params = `page=1&limit=50&tagId=${topicId}`;
+      const ctParam = ct ? `&contentType=${ct}` : "";
+      const url = `${PP}/${v}/batches/${batchId}/subject/${subjectId}/schedules?${params}${ctParam}`;
+      await testUrl("penpencil", `${v}/schedules/ct=${ct}`, url);
+      testCount++;
+    }
+  }
+
+  // Step 4: Test S4 CDN with radha prefix
+  for (const v of versions) {
+    for (const et of endpointTypes) {
+      for (const param of ["tagId", "chapterId", "topicId"]) {
+        if (testCount >= maxTests) return corsResponse(200, JSON.stringify(report, null, 2));
+        const url = `${S4}/${v}/batches/${batchId}/subject/${subjectId}/${et}?page=1&limit=50&${param}=${topicId}`;
+        await testUrl("s4cdn", `${v}/${et}/${param}`, url);
+        testCount++;
+      }
+    }
+  }
+
+  // Step 5: Test batch-service endpoints with all parameter variations
+  for (const ct of ["LECTURES", "NOTES", "DPP"]) {
+    for (const param of ["tagId", "chapterId"]) {
+      if (testCount >= maxTests) return corsResponse(200, JSON.stringify(report, null, 2));
+      const url = `${PP}/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=50&contentType=${ct}&contentFilter=ALL&${param}=${topicId}`;
+      await testUrl("penpencil", `batch-service/${ct}/${param}`, url);
+      testCount++;
+    }
+  }
+
+  // Step 6: Test S4 CDN without radha prefix
+  for (const v of versions) {
+    for (const et of ["schedules", "contents"]) {
+      if (testCount >= maxTests) return corsResponse(200, JSON.stringify(report, null, 2));
+      const url = `${PP}/${v}/batches/${batchId}/subject/${subjectId}/${et}?page=1&limit=50&tagId=${topicId}`;
+      await testUrl("penpencil", `${v}/${et}/tagId`, url);
+      testCount++;
+    }
+  }
+
+  // Step 7: Test subject-level endpoints WITHOUT topic filter (to see full content list)
+  for (const v of versions) {
+    for (const et of ["schedules", "contents", "lectures", "chapters"]) {
+      if (testCount >= maxTests) return corsResponse(200, JSON.stringify(report, null, 2));
+      const url = `${PP}/${v}/batches/${batchId}/subject/${subjectId}/${et}?page=1&limit=50`;
+      await testUrl("penpencil", `${v}/${et}/no_filter`, url);
+      testCount++;
     }
   }
 
