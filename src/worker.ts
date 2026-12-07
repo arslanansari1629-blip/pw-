@@ -1048,6 +1048,141 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
+ * Ultra-advanced PW page-level discovery.
+ * Fetches the RAW HTML of a PW page (topics, subjects, etc.) and extracts
+ * ALL inline JavaScript, then searches for API call patterns:
+ *   - pwRadhaFetchJson calls with path arguments
+ *   - fetch() calls with URL patterns
+ *   - Template literal URL construction
+ *   - Variable assignments with API paths
+ *
+ * This is the key to finding the actual lecture item endpoints that the
+ * page's inline JavaScript uses to fetch videos, notes, and DPPs.
+ */
+async function pwPageDiscover(pagePath: string): Promise<Response> {
+  const PW_BASE = "https://nexuslearnings.ai.studio";
+  const report: any = {
+    pagePath,
+    htmlLength: 0,
+    htmlHead: "",
+    inlineScripts: [],
+    apiCalls: [],
+    pwRadhaCalls: [],
+    fetchCalls: [],
+    urlPatterns: [],
+    scriptSrcs: [],
+    apiPaths: [],
+    allStrings: [],
+  };
+
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+    "Accept": "text/html,application/xhtml+xml",
+  };
+
+  try {
+    // Fetch the raw HTML of the PW page
+    const res = await fetch(`${PW_BASE}${pagePath}`, { headers, redirect: "follow" });
+    if (!res.ok) {
+      return corsResponse(502, JSON.stringify({ error: "page_fetch_failed", status: res.status }));
+    }
+    const html = await res.text();
+    report.htmlLength = html.length;
+    report.htmlHead = html.slice(0, 2000);
+
+    // Extract all <script> tags — both inline and external
+    const scriptRegex = /<script[^>]*>([\s\S]*?)<\/script>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = scriptRegex.exec(html)) !== null) {
+      const content = m[1].trim();
+      const tagMatch = html.slice(m.index, m.index + 200).match(/<script[^>]*>/i);
+      const tag = tagMatch ? tagMatch[0] : "";
+
+      if (content.length > 0) {
+        report.inlineScripts.push({
+          charLength: content.length,
+          preview: content.slice(0, 200),
+          tag: tag,
+        });
+
+        // Search for pwRadhaFetchJson calls
+        const pwRadhaRegex = /pwRadhaFetchJson\s*\(\s*["'`]([^"'`]{3,200})["'`]/g;
+        while ((m = pwRadhaRegex.exec(content)) !== null) {
+          report.pwRadhaCalls.push(m[1]);
+        }
+
+        // Search for pwRadhaFetchAllPages calls
+        const pwRadhaAllRegex = /pwRadhaFetchAllPages\s*\(\s*["'`]([^"'`]{3,200})["'`]/g;
+        while ((m = pwRadhaAllRegex.exec(content)) !== null) {
+          report.pwRadhaCalls.push(m[1]);
+        }
+
+        // Search for fetch() calls
+        const fetchRegex = /fetch\s*\(\s*["'`]([^"'`]{3,200})["'`]/g;
+        while ((m = fetchRegex.exec(content)) !== null) {
+          report.fetchCalls.push(m[1]);
+        }
+
+        // Search for any string literal containing API path patterns
+        const apiStrRegex = /["'`](\/?[a-zA-Z0-9_\-/]*(?:batch|subject|topic|content|schedule|khazana|material|note|dpp|lecture|video|radha|api|v[123])[a-zA-Z0-9_\-/]*)["'`]/gi;
+        while ((m = apiStrRegex.exec(content)) !== null) {
+          const p = m[1];
+          if (p.length >= 3 && p.length < 200 && !report.apiPaths.includes(p)) {
+            report.apiPaths.push(p);
+          }
+        }
+
+        // Search for all string literals 20+ chars for deeper analysis
+        const strRegex = /["'`]([a-zA-Z0-9_\-\/\$\{\}\.\[\] ]{20,150})["'`]/g;
+        let scount = 0;
+        while ((m = strRegex.exec(content)) !== null && scount < 200) {
+          const s = m[1];
+          if (s.includes("batch") || s.includes("subject") || s.includes("topic") ||
+              s.includes("content") || s.includes("schedule") || s.includes("radha") ||
+              s.includes("/v") || s.includes("api") || s.includes("fetch") ||
+              s.includes("pwRadha") || s.includes("page") || s.includes("limit")) {
+            if (!report.allStrings.includes(s)) report.allStrings.push(s);
+          }
+          scount++;
+        }
+
+        // Search for template literals with URL patterns
+        const templateRegex = /`([^`]{3,200})`/g;
+        let tcount = 0;
+        while ((m = templateRegex.exec(content)) !== null && tcount < 100) {
+          const t = m[1];
+          if (t.includes("batch") || t.includes("subject") || t.includes("topic") ||
+              t.includes("content") || t.includes("schedule") || t.includes("radha") ||
+              t.includes("/v") || t.includes("api") || t.includes("pwRadha") ||
+              t.includes("fetch") || t.includes("proxy")) {
+            if (!report.urlPatterns.includes(t)) report.urlPatterns.push(t);
+          }
+          tcount++;
+        }
+      }
+    }
+
+    // Also extract external script src URLs
+    const srcRegex = /<script[^>]*\ssrc=["']([^"']+)["'][^>]*>/gi;
+    while ((m = srcRegex.exec(html)) !== null) {
+      report.scriptSrcs.push(m[1]);
+    }
+
+    // Combine all API calls
+    report.apiCalls = [...report.pwRadhaCalls, ...report.fetchCalls];
+    report.totalInlineScripts = report.inlineScripts.length;
+    report.totalApiCalls = report.apiCalls.length;
+    report.totalApiPaths = report.apiPaths.length;
+    report.totalUrlPatterns = report.urlPatterns.length;
+
+  } catch (err: any) {
+    report.error = err?.message ?? "page_discover_failed";
+  }
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
+/**
  * Ultra-advanced PW API discovery.
  * Fetches the real PW website (nexuslearnings.ai.studio/pw) HTML + all JS
  * bundles, extracts EVERY API endpoint URL, fetch/XHR pattern, and API base
@@ -1749,6 +1884,15 @@ export default {
         catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_topic_content_discover_failed", message: err?.message ?? "failed" })); }
       }
       return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-topic-content/{batchId}/{subjectId}/{topicId}" }));
+    }
+
+    // --- PW page-level discovery: extract inline JS API calls from a PW page ---
+    // Format: /api/aryavidya/_pw-page-discover/{pagePath}
+    // Example: /api/aryavidya/_pw-page-discover/topics?batch_id=...&subject_id=...
+    if (url.pathname.startsWith("/api/aryavidya/_pw-page-discover/")) {
+      const pagePath = url.pathname.slice("/api/aryavidya/_pw-page-discover".length);
+      try { return await pwPageDiscover(pagePath); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_page_discover_failed", message: err?.message ?? "failed" })); }
     }
 
     // --- AryaVidya ultra-advanced catch-all gateway proxy ---
