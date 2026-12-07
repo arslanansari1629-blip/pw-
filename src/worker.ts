@@ -1102,6 +1102,7 @@ async function pwPageDiscover(pagePath: string): Promise<Response> {
         report.inlineScripts.push({
           charLength: content.length,
           preview: content.slice(0, 200),
+          fullText: content,
           tag: tag,
         });
 
@@ -1890,7 +1891,8 @@ export default {
     // Format: /api/aryavidya/_pw-page-discover/{pagePath}
     // Example: /api/aryavidya/_pw-page-discover/topics?batch_id=...&subject_id=...
     if (url.pathname.startsWith("/api/aryavidya/_pw-page-discover/")) {
-      const pagePath = url.pathname.slice("/api/aryavidya/_pw-page-discover".length);
+      // Include path + query string so the full page URL is fetched
+      const pagePath = url.pathname.slice("/api/aryavidya/_pw-page-discover".length) + url.search;
       try { return await pwPageDiscover(pagePath); }
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_page_discover_failed", message: err?.message ?? "failed" })); }
     }
