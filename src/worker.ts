@@ -348,136 +348,98 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
- * Direct khazana endpoint probe.
- * Uses the known batch/subject/chapter/topic IDs to try every reasonable
- * khazana API endpoint pattern. Returns which patterns work with sample data.
- * Also dumps the SPA HTML context around inline "khazana" references.
+ * Extract the obfuscated b12mb string table from script.js.
+ * The SPA uses b12mb[b12mb.Pfheb(865)] to access API path strings.
+ * This finds the b12mb object definition and extracts ALL string values,
+ * then filters for API-path-like strings (khazana/batch/material/v1/v3).
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { inlineKhazanaContext: [], probes: {}, workingEndpoints: [] };
-
-  // Known IDs from the user's khazana URL
-  const BID = "6acc6da838f6f1f44a229f61";
-  const SID = "698093f36215d94f99128b8b";
-  const CID = "698093feb76dc69f323d1c26";
-  const TID = "69809454a4cd915298d3225d";
+  const report: any = { objectFound: false, stringValues: [], apiPathStrings: [], b12mbContext: [] };
 
   try {
-    // Step 1: Fetch SPA HTML and find inline khazana context
-    const res = await fetch(`${ARYAVIDYA_BASE}/index.php`, {
+    // Fetch the main script.js
+    const jsRes = await fetch(`${ARYAVIDYA_BASE}/assets/js/script.js?v=1794639759`, {
       headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
       redirect: "follow",
     });
-    const html = await res.text();
+    if (!jsRes.ok) {
+      report.error = `JS fetch failed: HTTP ${jsRes.status}`;
+      return corsResponse(200, JSON.stringify(report, null, 2));
+    }
+    const js = await jsRes.text();
+    report.jsLength = js.length;
 
-    let searchFrom = 0;
-    while (report.inlineKhazanaContext.length < 5) {
-      const idx = html.toLowerCase().indexOf("khazana", searchFrom);
-      if (idx === -1) break;
-      const start = Math.max(0, idx - 300);
-      const end = Math.min(html.length, idx + 300);
-      report.inlineKhazanaContext.push(html.slice(start, end));
-      searchFrom = idx + 1;
+    // Find b12mb object definition: b12mb={ or b12mb = {
+    const objStart = js.search(/b12mb\s*=\s*\{/);
+    if (objStart === -1) {
+      report.error = "b12mb object definition not found";
+      // Fallback: search for b12mb occurrences and extract context
+      let idx = 0;
+      while (report.b12mbContext.length < 10) {
+        const i = js.indexOf("b12mb", idx);
+        if (i === -1) break;
+        report.b12mbContext.push(js.slice(Math.max(0, i - 50), Math.min(js.length, i + 200)));
+        idx = i + 1;
+      }
+      return corsResponse(200, JSON.stringify(report, null, 2));
     }
 
-    // Step 2: Build comprehensive khazana endpoint patterns
-    // Using known IDs to test every reasonable pattern
-    const patterns: { name: string; path: string }[] = [];
+    report.objectFound = true;
+    report.objectStart = objStart;
 
-    // Batch-level khazana
-    const batchPatterns = [
-      `/v3/batches/${BID}/khazana`,
-      `/v1/batches/${BID}/khazana`,
-      `/v3/batches/${BID}/khazana/subjects`,
-      `/v1/batches/${BID}/khazana/subjects`,
-      `/v3/batches/${BID}/khazana/subject`,
-      `/v1/batches/${BID}/khazana/subject`,
-      `/batch-service/v3/batch-khazana/${BID}`,
-      `/batch-service/v3/batch-khazana/${BID}/subjects`,
-      `/v3/batches/${BID}/study-materials`,
-      `/v1/batches/${BID}/study-materials`,
-      `/v3/batches/${BID}/materials`,
-      `/v1/batches/${BID}/materials`,
-      `/v3/batches/${BID}/resources`,
-      `/v1/batches/${BID}/resources`,
-    ];
-    for (const p of batchPatterns) patterns.push({ name: p, path: p });
-
-    // Subject-level khazana
-    const subjectPatterns = [
-      `/v3/batches/${BID}/subject/${SID}/khazana`,
-      `/v1/batches/${BID}/subject/${SID}/khazana`,
-      `/v3/batches/${BID}/subject/${SID}/khazana/chapters`,
-      `/v1/batches/${BID}/subject/${SID}/khazana/chapters`,
-      `/v3/batches/${BID}/subject/${SID}/khazana/topics`,
-      `/v1/batches/${BID}/subject/${SID}/khazana/topics`,
-      `/v3/batches/${BID}/subject/${SID}/khazana/materials`,
-      `/v1/batches/${BID}/subject/${SID}/khazana/materials`,
-      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}`,
-      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapters`,
-      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/topics`,
-      `/v3/batches/${BID}/subject/${SID}/materials`,
-      `/v1/batches/${BID}/subject/${SID}/materials`,
-      `/v3/batches/${BID}/subject/${SID}/resources`,
-      `/v1/batches/${BID}/subject/${SID}/resources`,
-      `/v3/batches/${BID}/subject/${SID}/study-materials`,
-      `/v1/batches/${BID}/subject/${SID}/study-materials`,
-    ];
-    for (const p of subjectPatterns) patterns.push({ name: p, path: p });
-
-    // Chapter-level khazana
-    const chapterPatterns = [
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/khazana`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/khazana`,
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/khazana/materials`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/khazana/materials`,
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/khazana/topics`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/khazana/topics`,
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/materials`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/materials`,
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/resources`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/resources`,
-      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}`,
-      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}/materials`,
-      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}/topics`,
-    ];
-    for (const p of chapterPatterns) patterns.push({ name: p, path: p });
-
-    // Topic-level khazana (deepest)
-    const topicPatterns = [
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/khazana`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/khazana`,
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/materials`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/materials`,
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/resources`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/resources`,
-      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}`,
-      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/materials`,
-      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}`,
-      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}`,
-    ];
-    for (const p of topicPatterns) patterns.push({ name: p, path: p });
-
-    // Step 3: Probe each pattern
-    for (const { name, path } of patterns) {
-      try {
-        const data = await aryavidyaGatewayGet(path);
-        const len = Array.isArray(data) ? data.length : (data ? Object.keys(data).length : 0);
-        if (len > 0) {
-          const sample = Array.isArray(data) && data.length > 0
-            ? JSON.stringify(data[0]).slice(0, 400)
-            : JSON.stringify(data).slice(0, 400);
-          report.probes[name] = { ok: true, count: len, sample };
-          report.workingEndpoints.push(name);
-        } else {
-          report.probes[name] = { ok: true, count: 0 };
+    // Extract the object using balanced-brace counting
+    const braceStart = js.indexOf("{", objStart);
+    let depth = 0;
+    let braceEnd = braceStart;
+    for (let i = braceStart; i < Math.min(js.length, braceStart + 100000); i++) {
+      if (js[i] === "{") depth++;
+      else if (js[i] === "}") {
+        depth--;
+        if (depth === 0) {
+          braceEnd = i;
+          break;
         }
-      } catch (err: any) {
-        report.probes[name] = { ok: false, error: err?.message?.slice(0, 100) ?? "failed" };
       }
     }
+    const objText = js.slice(braceStart, braceEnd + 1);
+    report.objectLength = objText.length;
+
+    // Extract ALL string values from the object
+    // Match: "value" or 'value' or `value`
+    const stringRegex = /(?:["'`])((?:[^"'`\\]|\\.){1,300})(?:["'`])/g;
+    let m: RegExpExecArray | null;
+    while ((m = stringRegex.exec(objText)) !== null) {
+      const val = m[1];
+      report.stringValues.push(val);
+      // Filter for API-path-like strings
+      if (val.startsWith("/") && val.length < 200 &&
+          (val.includes("khazana") || val.includes("batch") || val.includes("subject") ||
+           val.includes("material") || val.includes("content") || val.includes("v1") ||
+           val.includes("v3") || val.includes("service") || val.includes("topic") ||
+           val.includes("chapter") || val.includes("study") || val.includes("resource"))) {
+        report.apiPathStrings.push(val);
+      }
+    }
+
+    // Also extract all string values from the entire JS that look like API paths
+    // (in case the string table is built differently)
+    const fullStringRegex = /["'`](\/(?:v[13]|batch-service)\/[^"'`]{1,150}|\/[^"'`]*khazana[^"'`]{0,100}|\/[^"'`]*batch[^"'`]*\/[^"'`]*material[^"'`]*)[^"'`]{0,50}["'`]/g;
+    while ((m = fullStringRegex.exec(js)) !== null) {
+      const val = m[1];
+      if (!report.apiPathStrings.includes(val) && val.length < 200) {
+        report.apiPathStrings.push(val);
+      }
+    }
+
+    // Deduplicate
+    report.apiPathStrings = [...new Set(report.apiPathStrings)];
+    report.stringValues = [...new Set(report.stringValues)];
+
+    // Limit output size
+    report.stringValues = report.stringValues.slice(0, 200);
+    report.apiPathStrings = report.apiPathStrings.slice(0, 50);
   } catch (err: any) {
-    report.error = err?.message ?? "probe failed";
+    report.error = err?.message ?? "discovery failed";
   }
 
   return corsResponse(200, JSON.stringify(report, null, 2));
