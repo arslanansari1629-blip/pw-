@@ -397,6 +397,37 @@ async function aryavidyaGatewayProxy(request: Request): Promise<Response> {
   }
 }
 
+/**
+ * Ultra-advanced PW API proxy.
+ * Forward ANY /api/pw/* request to the PW website (nexuslearnings.ai.studio).
+ */
+async function pwApiProxy(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const prefix = '/api/pw/';
+  if (!url.pathname.startsWith(prefix)) {
+    return corsResponse(404, JSON.stringify({ error: 'not_found' }));
+  }
+  const apiPath = url.pathname.slice(prefix.length);
+  const searchParams = url.searchParams.toString();
+  const targetUrl = 'https://nexuslearnings.ai.studio/pw/' + apiPath + (searchParams ? '?' + searchParams : '');
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile',
+    'Accept': 'application/json',
+    'Referer': 'https://nexuslearnings.ai.studio/pw/',
+  };
+  const init: RequestInit = { method: request.method, headers, redirect: 'follow' };
+  if (request.method === 'POST' || request.method === 'PUT') {
+    init.body = await request.text();
+  }
+  try {
+    const res = await fetch(targetUrl, init);
+    const body = await res.text();
+    return corsResponse(res.status, body);
+  } catch (err: any) {
+    return corsResponse(502, JSON.stringify({ error: 'pw_api_unreachable', target: targetUrl, message: err?.message ?? 'PW API request failed' }));
+  }
+}
+
 // ===========================================================================
 // AryaVidya khazana (study materials / resources) proxy
 // ===========================================================================
@@ -528,108 +559,138 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
- * Comprehensive khazana endpoint probe using the latest known IDs.
- * Tests batch-service schedules with topic ID as tagId, khazana-specific
- * paths, batch details khazana fields, and alternative API base paths.
+ * Ultra-advanced PW API discovery.
+ * Fetches the real PW website (nexuslearnings.ai.studio/pw) HTML + all JS
+ * bundles, extracts EVERY API endpoint URL, fetch/XHR pattern, and API base
+ * path. Returns the complete map of all API URLs the PW site uses.
  */
-async function khazanaDiscover(): Promise<Response> {
-  const report: any = { probes: {}, workingEndpoints: [], ids: {}, batchDetailsKhazana: null };
+async function pwApiDiscover(): Promise<Response> {
+  const report: any = {
+    pwHtml: "",
+    jsBundles: [],
+    apiUrls: [],
+    apiPatterns: [],
+    fetchCalls: [],
+    apiBases: [],
+    jsSamples: [],
+  };
 
-  const BID = "6acc6da838f6f1f44a229f61";
-  const SID = "6adafb165d926185752f0aed";
-  const TID = "6ae7edea75ab4e057b725eca";
+  const PW_BASE = "https://nexuslearnings.ai.studio";
 
-  report.ids = { batch: BID, subject: SID, topic: TID };
-
-  const patterns: { name: string; path: string }[] = [];
-
-  // 1. batch-service schedules with topic ID as tagId — many content types
-  const contentTypes = ["NOTES", "KHAZANA", "MATERIALS", "STUDY_MATERIALS", "RESOURCES", "CONTENTS", "STUDY", "MATERIAL", "ALL", "LECTURES", "PDF", "PDFS", "FILES", "DPP", "NOTES_MATERIALS", "KHAZANA_MATERIALS"];
-  for (const ct of contentTypes) {
-    patterns.push({
-      name: `schedules/ct=${ct}/tag=${TID}`,
-      path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${SID}/contents?skip=0&limit=50&contentType=${ct}&contentFilter=ALL&tagId=${TID}`,
-    });
-  }
-
-  // 2. batch-service schedules without contentType (get all)
-  patterns.push({
-    name: `schedules/no-ct/tag=${TID}`,
-    path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${SID}/contents?skip=0&limit=50&tagId=${TID}`,
-  });
-  patterns.push({
-    name: `schedules/ct=ALL/tag=${TID}`,
-    path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${SID}/contents?skip=0&limit=50&contentType=ALL&contentFilter=ALL&tagId=${TID}`,
-  });
-
-  // 3. khazana-specific paths with new IDs
-  const prefixes = ["/v3/batches", "/v1/batches", "/batch-service/v3/batch-khazana"];
-  const khazanaSuffixes = [
-    `khazana`,
-    `khazana/subjects`,
-    `khazana/subject/${SID}`,
-    `khazana/subject/${SID}/chapter/${TID}`,
-    `khazana/subject/${SID}/topic/${TID}`,
-    `subject/${SID}/khazana`,
-    `subject/${SID}/khazana/topics`,
-    `subject/${SID}/khazana/materials`,
-    `subject/${SID}/topic/${TID}/khazana`,
-    `subject/${SID}/topic/${TID}/materials`,
-    `subject/${SID}/topic/${TID}/notes`,
-    `materials`,
-    `study-materials`,
-    `resources`,
-    `notes`,
-  ];
-  for (const pre of prefixes) {
-    for (const suf of khazanaSuffixes) {
-      patterns.push({ name: `${pre}/${BID}/${suf}`, path: `${pre}/${BID}/${suf}` });
-    }
-  }
-
-  // 4. Alternative khazana base paths (not under /batches/)
-  const altBases = ["/v3/khazana", "/v1/khazana", "/khazana", "/v3/study-materials", "/v1/study-materials", "/v3/batch-khazana", "/v1/batch-khazana"];
-  for (const base of altBases) {
-    patterns.push({ name: `${base}/${BID}`, path: `${base}/${BID}` });
-    patterns.push({ name: `${base}/${BID}/subject/${SID}`, path: `${base}/${BID}/subject/${SID}` });
-    patterns.push({ name: `${base}/${BID}/subject/${SID}/topic/${TID}`, path: `${base}/${BID}/subject/${SID}/topic/${TID}` });
-  }
-
-  // 5. Check batch details for khazana fields
   try {
-    const batchData = await aryavidyaGatewayGet(`/v3/batches/${BID}/details`);
-    const keys = Object.keys(batchData || {});
-    report.batchDetailsKeys = keys;
-    const khazanaKeys = keys.filter(k => k.toLowerCase().includes("khazana") || k.toLowerCase().includes("material") || k.toLowerCase().includes("resource") || k.toLowerCase().includes("note") || k.toLowerCase().includes("study"));
-    if (khazanaKeys.length > 0) {
-      report.batchDetailsKhazana = {};
-      for (const k of khazanaKeys) {
-        report.batchDetailsKhazana[k] = JSON.stringify(batchData[k]).slice(0, 500);
-      }
-    }
-  } catch { /* skip */ }
+    // Step 1: Fetch the PW website HTML
+    const res = await fetch(`${PW_BASE}/pw/subjects?batch_id=6acc6da838f6f1f44a229f61`, {
+      headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
+      redirect: "follow",
+    });
+    const html = await res.text();
+    report.pwHtml = html.slice(0, 1000);
+    report.pwHtmlLength = html.length;
 
-  // Probe with concurrency limit
-  const MAX_CONCURRENCY = 5;
-  for (let i = 0; i < patterns.length; i += MAX_CONCURRENCY) {
-    const batch = patterns.slice(i, i + MAX_CONCURRENCY);
-    await Promise.all(batch.map(async ({ name, path }) => {
+    // Step 2: Find all JS bundle URLs
+    const scriptRegex = /src\s*=\s*["']([^"']*\.js[^"']*)["']/gi;
+    const scriptUrls: string[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = scriptRegex.exec(html)) !== null) {
+      const src = m[1];
+      const resolved = src.startsWith("http") ? src : `${PW_BASE}${src.startsWith("/") ? "" : "/"}${src}`;
+      if (!scriptUrls.includes(resolved)) scriptUrls.push(resolved);
+    }
+    report.jsBundles = scriptUrls;
+
+    // Step 3: Download each JS bundle and extract API patterns
+    for (const jsUrl of scriptUrls) {
       try {
-        const data = await aryavidyaGatewayGet(path);
-        const len = Array.isArray(data) ? data.length : (data ? Object.keys(data).length : 0);
-        if (len > 0) {
-          const sample = Array.isArray(data) && data.length > 0
-            ? JSON.stringify(data[0]).slice(0, 300)
-            : JSON.stringify(data).slice(0, 300);
-          report.probes[name] = { ok: true, count: len, sample };
-          report.workingEndpoints.push(name);
-        } else {
-          report.probes[name] = { ok: true, count: 0 };
+        const jsRes = await fetch(jsUrl, {
+          headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
+          redirect: "follow",
+        });
+        if (!jsRes.ok) continue;
+        const jsText = await jsRes.text();
+        const source = jsUrl.split("/").pop() || jsUrl;
+
+        // Strategy A: Find all string literals that look like API URLs
+        // Match: "https://...api..." or "/api/..." or "/v1/..." or "/v3/..."
+        const urlRegex = /["'`](https?:\/\/[^"'`]{5,200}|["'`](\/[a-zA-Z0-9_\-/]+\/(?:api|v[13]|batch|subject|topic|content|schedule|khazana)[^"'`]{0,150}))["'`]/gi;
+        while ((m = urlRegex.exec(jsText)) !== null) {
+          const found = m[1] || m[2];
+          if (found && found.length < 250) {
+            if (!report.apiUrls.includes(found)) {
+              report.apiUrls.push(found);
+            }
+          }
         }
-      } catch (err: any) {
-        report.probes[name] = { ok: false, error: err?.message?.slice(0, 80) ?? "failed" };
-      }
-    }));
+
+        // Strategy B: Find fetch() calls with URL patterns
+        const fetchRegex = /fetch\s*\(\s*["'`]([^"'`]{3,200})["'`]/gi;
+        while ((m = fetchRegex.exec(jsText)) !== null) {
+          const url = m[1];
+          report.fetchCalls.push({ source, url });
+          if (url.startsWith("/") && !report.apiUrls.includes(url)) {
+            report.apiUrls.push(url);
+          }
+        }
+
+        // Strategy C: Find API base URLs
+        const baseRegex = /(?:API_BASE|API_URL|BASE_URL|apiBase|apiUrl|baseUrl)\s*[:=]\s*["'`]([^"'`]{3,200})["'`]/gi;
+        while ((m = baseRegex.exec(jsText)) !== null) {
+          const base = m[1];
+          report.apiBases.push({ source, base });
+          if (!report.apiUrls.includes(base)) report.apiUrls.push(base);
+        }
+
+        // Strategy D: Find axios/XHR URL patterns
+        const axiosRegex = /(?:axios|http|request|get|post)\s*[.(]\s*["'`]([^"'`]{3,200})["'`]/gi;
+        while ((m = axiosRegex.exec(jsText)) !== null) {
+          const url = m[1];
+          if (url.startsWith("/") || url.startsWith("http")) {
+            report.apiPatterns.push({ source, url });
+            if (!report.apiUrls.includes(url)) report.apiUrls.push(url);
+          }
+        }
+
+        // Strategy E: Find all path-like strings containing API keywords
+        const pathRegex = /["'`](\/[a-zA-Z0-9_\-/]*(?:api|batch|subject|topic|content|schedule|khazana|material|note|dpp|lecture|video)[a-zA-Z0-9_\-/]*)["`]/gi;
+        while ((m = pathRegex.exec(jsText)) !== null) {
+          const p = m[1];
+          if (p.length < 200 && !report.apiUrls.includes(p)) {
+            report.apiUrls.push(p);
+          }
+        }
+
+        // Strategy F: Find template literal URLs
+        const templateRegex = /`(\$\{[^`]*\}|[^`]{3,150})`/gi;
+        let tcount = 0;
+        while ((m = templateRegex.exec(jsText)) !== null && tcount < 50) {
+          const t = m[1];
+          if (t.includes("api") || t.includes("/batch") || t.includes("/subject") ||
+              t.includes("/topic") || t.includes("/content") || t.includes("/v1") ||
+              t.includes("/v3") || t.includes("fetch")) {
+            report.jsSamples.push({ source, template: t.slice(0, 150) });
+          }
+          tcount++;
+        }
+
+        // Strategy G: Look for URL construction patterns
+        const urlConcatRegex = /["'`]([^"'`]{0,80})["'`]\s*\+\s*["'`]([^"'`]{0,80})["'`]/g;
+        while ((m = urlConcatRegex.exec(jsText)) !== null) {
+          const combined = m[1] + m[2];
+          if (combined.includes("api") || combined.includes("/batch") || combined.includes("/subject")) {
+            report.jsSamples.push({ source, concat: combined.slice(0, 150) });
+          }
+        }
+
+      } catch { /* skip bundle */ }
+    }
+
+    // Deduplicate
+    report.apiUrls = [...new Set(report.apiUrls)].slice(0, 100);
+    report.apiBases = [...new Set(report.apiBases.map((b: any) => b.base))].slice(0, 20);
+    report.fetchCalls = report.fetchCalls.slice(0, 30);
+    report.apiPatterns = report.apiPatterns.slice(0, 30);
+    report.jsSamples = report.jsSamples.slice(0, 30);
+  } catch (err: any) {
+    report.error = err?.message ?? "discovery failed";
   }
 
   return corsResponse(200, JSON.stringify(report, null, 2));
@@ -1139,8 +1200,8 @@ export default {
     }
 
     // --- AryaVidya khazana discovery: fetch SPA JS and extract endpoints ---
-    if (url.pathname === "/api/aryavidya/_khazana-discover") {
-      try { return await khazanaDiscover(); }
+    if (url.pathname === "/api/aryavidya/_pw-discover") {
+      try { return await pwApiDiscover(); }
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "khazana_discover_failed", message: err?.message ?? "failed" })); }
     }
 
@@ -1149,6 +1210,13 @@ export default {
     if (url.pathname.startsWith("/api/aryavidya/gw/")) {
       try { return await aryavidyaGatewayProxy(request); }
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "gw_proxy_failed", message: err?.message ?? "failed" })); }
+    }
+
+    // --- Ultra-advanced PW API proxy ---
+    // Forward ANY /api/pw/* request to the PW website (nexuslearnings.ai.studio/pw)
+    if (url.pathname.startsWith("/api/pw/")) {
+      try { return await pwApiProxy(request); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_proxy_failed", message: err?.message ?? "failed" })); }
     }
 
     // --- AryaVidya unified full content endpoint ---
