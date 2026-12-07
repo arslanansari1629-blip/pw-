@@ -654,8 +654,9 @@ export default {
       // /api/aryavidya/subject/{batchId}/{subjectId}/topic/{topicId}/lectures
       const parts = url.pathname.split("/").filter(Boolean);
       // parts: ["api","aryavidya","subject","batchId","subjectId","topic","topicId","lectures"]
-      if (parts[6] === "topic" && parts[7] === "lectures") {
-        return await aryavidyaTopicLectures(parts[3], parts[4], parts[5]);
+      //       indices:        0          1         2        3         4        5       6         7
+      if (parts[5] === "topic" && parts[7] === "lectures") {
+        return await aryavidyaTopicLectures(parts[3], parts[4], parts[6]);
       }
       // topics endpoint
       return await aryavidyaSubjectTopics(parts[3], parts[4]);
