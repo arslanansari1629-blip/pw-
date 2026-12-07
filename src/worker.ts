@@ -764,6 +764,82 @@ async function diagnoseAryaVidya(): Promise<Response> {
     report.catalogChain = { error: err?.message ?? "chain failed" };
   }
 
+  // --- Test khazana endpoint patterns ---
+  const KHAZANA_PATTERNS = [
+    `/v3/batches/${BID}/khazana`,
+    `/v1/batches/${BID}/khazana`,
+    `/v3/batches/${BID}/khazana/subjects`,
+    `/v1/batches/${BID}/khazana/subjects`,
+    `/batch-service/v3/batch-khazana/${BID}`,
+    `/v3/batches/${BID}/materials`,
+    `/v1/batches/${BID}/materials`,
+    `/batch-service/v3/batch-materials/${BID}`,
+    `/v3/batches/${BID}/resources`,
+    `/v1/batches/${BID}/resources`,
+    `/v3/batches/${BID}/study-materials`,
+    `/v1/batches/${BID}/study-materials`,
+    `/batch-service/v3/batch-study-materials/${BID}`,
+    `/v3/batches/${BID}/pdfs`,
+    `/v1/batches/${BID}/pdfs`,
+    `/v3/batches/${BID}/notes`,
+    `/v1/batches/${BID}/notes`,
+    `/v3/batches/${BID}/dpp`,
+    `/v1/batches/${BID}/dpp`,
+    `/v3/batches/${BID}/files`,
+    `/v1/batches/${BID}/files`,
+    `/v3/batches/${BID}/attachments`,
+    `/v1/batches/${BID}/attachments`,
+  ];
+
+  report.khazanaProbe = {};
+  for (const pattern of KHAZANA_PATTERNS) {
+    try {
+      const data = await aryavidyaGatewayGet(pattern);
+      const len = Array.isArray(data) ? data.length : (data ? Object.keys(data).length : 0);
+      report.khazanaProbe[pattern] = {
+        ok: true,
+        count: len,
+        sample: data && Array.isArray(data) && data.length > 0 ? JSON.stringify(data[0]).slice(0, 300) : (data ? JSON.stringify(data).slice(0, 300) : null),
+      };
+    } catch (err: any) {
+      report.khazanaProbe[pattern] = { ok: false, error: err?.message ?? "failed" };
+    }
+  }
+
+  // Also probe with a known subject ID from the catalog
+  if (report.catalogChain?.batchSubjects > 0) {
+    const sid = report.catalogChain.firstSubject?.id;
+    if (sid) {
+      const SUBJECT_KHAZANA_PATTERNS = [
+        `/v1/batches/${BID}/subject/${sid}/khazana`,
+        `/v3/batches/${BID}/subject/${sid}/khazana`,
+        `/v1/batches/${BID}/subject/${sid}/materials`,
+        `/v3/batches/${BID}/subject/${sid}/materials`,
+        `/v1/batches/${BID}/subject/${sid}/resources`,
+        `/v3/batches/${BID}/subject/${sid}/resources`,
+        `/v1/batches/${BID}/subject/${sid}/pdfs`,
+        `/v1/batches/${BID}/subject/${sid}/notes`,
+        `/v1/batches/${BID}/subject/${sid}/dpp`,
+        `/v1/batches/${BID}/subject/${sid}/files`,
+        `/batch-service/v3/batch-khazana/${BID}/subject/${sid}`,
+        `/batch-service/v3/batch-materials/${BID}/subject/${sid}`,
+      ];
+      for (const pattern of SUBJECT_KHAZANA_PATTERNS) {
+        try {
+          const data = await aryavidyaGatewayGet(pattern);
+          const len = Array.isArray(data) ? data.length : (data ? Object.keys(data).length : 0);
+          report.khazanaProbe[pattern] = {
+            ok: true,
+            count: len,
+            sample: data && Array.isArray(data) && data.length > 0 ? JSON.stringify(data[0]).slice(0, 300) : (data ? JSON.stringify(data).slice(0, 300) : null),
+          };
+        } catch (err: any) {
+          report.khazanaProbe[pattern] = { ok: false, error: err?.message ?? "failed" };
+        }
+      }
+    }
+  }
+
   return corsResponse(200, JSON.stringify(report, null, 2));
 }
 
