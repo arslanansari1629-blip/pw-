@@ -369,6 +369,107 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
   return corsResponse(200, JSON.stringify({ khazana: items, total: items.length }));
 }
 
+/**
+ * Discover khazana API endpoints by fetching the AryaVidya SPA's JS bundles.
+ * The SPA is a JS app that calls khazana APIs — the endpoint paths are
+ * embedded in its compiled JS. This fetches the SPA HTML, finds all JS
+ * bundle URLs, downloads them, and searches for "khazana" strings to
+ * extract the actual API paths used by the frontend.
+ */
+async function khazanaDiscover(): Promise<Response> {
+  const report: any = { spaHtml: "", jsBundles: [], khazanaMatches: [] };
+
+  // Step 1: Fetch the SPA HTML
+  try {
+    const res = await fetch(`${ARYAVIDYA_BASE}/index.php`, {
+      headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
+      redirect: "follow",
+    });
+    const html = await res.text();
+    report.spaHtml = html.slice(0, 500);
+    report.spaHtmlLength = html.length;
+
+    // Step 2: Find all JS bundle URLs (script src attributes)
+    const scriptRegex = /src\s*=\s*["']([^"']*\.js[^"']*)["']/gi;
+    const scriptUrls: string[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = scriptRegex.exec(html)) !== null) {
+      const src = m[1];
+      // Resolve relative URLs
+      const resolved = src.startsWith("http")
+        ? src
+        : `${ARYAVIDYA_BASE}/${src.replace(/^\//, "")}`;
+      scriptUrls.push(resolved);
+    }
+    report.jsBundles = scriptUrls;
+
+    // Step 3: Also look for inline scripts with khazana references
+    const inlineKhazana = html.match(/khazana/gi);
+    if (inlineKhazana) {
+      report.inlineKhazanaCount = inlineKhazana.length;
+    }
+
+    // Step 4: Download each JS bundle and search for khazana endpoints
+    for (const jsUrl of scriptUrls) {
+      try {
+        const jsRes = await fetch(jsUrl, {
+          headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
+          redirect: "follow",
+        });
+        if (!jsRes.ok) continue;
+        const jsText = await jsRes.text();
+
+        // Search for khazana-related API patterns in the JS
+        // Look for strings containing "khazana" that look like API paths
+        const patterns = [
+          /["'`]([^"'`]*khazana[^"'`]*)["'`]/gi,
+          /["'`](\/[^"'`]*khazana[^"'`]*)["'`]/gi,
+          /["'`](\/[^"'`]*batch[^"'`]*khazana[^"'`]*)["'`]/gi,
+          /["'`](\/[^"'`]*khazana[^"'`]*batch[^"'`]*)["'`]/gi,
+        ];
+
+        for (const re of patterns) {
+          let match: RegExpExecArray | null;
+          while ((match = re.exec(jsText)) !== null) {
+            const found = match[1];
+            // Only keep strings that look like API paths (start with / and have khazana)
+            if (found.includes("khazana") && found.startsWith("/")) {
+              report.khazanaMatches.push({ source: jsUrl.split("/").pop(), match: found });
+            }
+          }
+        }
+
+        // Also search for API path patterns with template literals or concatenation
+        // Look for patterns like: `/v3/batches/${id}/khazana` or "/v1/.../khazana"
+        const templatePatterns = [
+          /["'`](\/v[13]\/[^"'`]*khazana[^"'`]*)["'`]/gi,
+          /["'`](\/batch-service\/[^"'`]*khazana[^"'`]*)["'`]/gi,
+          /["'`](\/v[13]\/batches\/[^"'`]*khazana[^"'`]*)["'`]/gi,
+        ];
+        for (const re of templatePatterns) {
+          let match: RegExpExecArray | null;
+          while ((match = re.exec(jsText)) !== null) {
+            const found = match[1];
+            report.khazanaMatches.push({ source: jsUrl.split("/").pop(), match: found });
+          }
+        }
+      } catch { /* skip bundle */ }
+    }
+
+    // Deduplicate matches
+    const seen = new Set<string>();
+    report.khazanaMatches = report.khazanaMatches.filter((m: any) => {
+      if (seen.has(m.match)) return false;
+      seen.add(m.match);
+      return true;
+    });
+  } catch (err: any) {
+    report.error = err?.message ?? "SPA fetch failed";
+  }
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
 // ===========================================================================
 // AryaVidya video resolution chain (challenge → PoW → POST → AES decrypt)
 // ===========================================================================
@@ -870,6 +971,12 @@ export default {
     if (url.pathname === "/api/aryavidya/_diagnose") {
       try { return await diagnoseAryaVidya(); }
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "diagnose_failed", message: err?.message ?? "failed" })); }
+    }
+
+    // --- AryaVidya khazana discovery: fetch SPA JS and extract endpoints ---
+    if (url.pathname === "/api/aryavidya/_khazana-discover") {
+      try { return await khazanaDiscover(); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "khazana_discover_failed", message: err?.message ?? "failed" })); }
     }
 
     // --- AryaVidya catalog proxy ----------------------------------------
