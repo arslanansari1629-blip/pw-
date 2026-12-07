@@ -48,14 +48,18 @@ jobs:
       - name: Post deploy log to issue
         if: always()
         run: |
-          if [ -f /tmp/deploy-log.txt ]; then
-            gh issue create \
-              --title "Deploy log: run ${{ github.run_id }} (${{ github.run_conclusion }})" \
-              --body "```$(cat /tmp/deploy-log.txt)```\n\nCommit: ${{ github.sha }}\nBranch: ${{ github.ref }}"
-          else
-            gh issue create \
-              --title "Deploy log: run ${{ github.run_id }} (${{ github.run_conclusion }})" \
-              --body "No deploy log found. Build or deploy step may have failed before reaching deploy."
-          fi
+          {
+            echo "## Deploy Log"
+            echo ""
+            echo '```'
+            cat /tmp/deploy-log.txt 2>/dev/null || echo "No deploy log found"
+            echo '```'
+            echo ""
+            echo "Commit: ${{ github.sha }}"
+            echo "Branch: ${{ github.ref }}"
+          } > /tmp/issue-body.md
+          gh issue create \
+            --title "Deploy log: run ${{ github.run_id }} (${{ github.run_conclusion }})" \
+            --body-file /tmp/issue-body.md
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
