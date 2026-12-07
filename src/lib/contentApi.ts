@@ -97,7 +97,7 @@ export interface ApiLecture {
 
 // ---- Fetch helpers -------------------------------------------------------
 
-async function fetchJson<T>(url: string, timeoutMs = 10000): Promise<T> {
+async function fetchJson<T>(url: string, timeoutMs = 8000): Promise<T> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -370,7 +370,7 @@ export async function fetchAryaVidyaBatchContent(
   // ---- Stage 1: Fetch batch details → subjects ----
   let rawData: any = null;
   try {
-    rawData = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/batch/${batchId}`, 15000);
+    rawData = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/batch/${batchId}`, 8000);
   } catch {
     return null;
   }
@@ -388,44 +388,64 @@ export async function fetchAryaVidyaBatchContent(
   const topics: Record<string, ApiTopic[]> = {};
   const lectures: Record<string, ApiLecture[]> = {};
 
-  for (const subj of subjects) {
-    // Try to find topics embedded in the batch response.
-    const rawSubj = rawSubjects.find(
-      (s) => String(s.id ?? s.subjectId ?? s.subject_id ?? s.sid ?? s._id) === subj.id
-    ) ?? rawSubjects[subjects.indexOf(subj)];
+  // ---- Stage 2: Fetch topics for ALL subjects in parallel ----
+  const topicResults = await Promise.all(
+    subjects.map(async (subj) => {
+      const rawSubj = rawSubjects.find(
+        (s) => String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid) === subj.id
+      ) ?? rawSubjects[subjects.indexOf(subj)];
 
-    const rawTopics: any[] = findTopicsArray(rawSubj);
-    const ts: ApiTopic[] = rawTopics.map((t, i) => normalizeTopic(t, i, subj.id));
+      const rawTopics: any[] = findTopicsArray(rawSubj);
+      const ts: ApiTopic[] = rawTopics.map((t, i) => normalizeTopic(t, i, subj.id));
 
-    // If topics weren't in the batch response, fetch them via the gateway.
-    if (ts.length === 0) {
-      const fetchedTopics = await fetchAryaVidyaTopics(batchId, subj.id);
-      if (fetchedTopics) {
-        ts.push(...fetchedTopics);
+      if (ts.length === 0) {
+        const fetchedTopics = await fetchAryaVidyaTopics(batchId, subj.id);
+        if (fetchedTopics) ts.push(...fetchedTopics);
       }
-    }
+      return { subjectId: subj.id, topics: ts };
+    })
+  );
 
-    if (ts.length > 0) topics[subj.id] = ts;
+  for (const tr of topicResults) {
+    if (tr.topics.length > 0) topics[tr.subjectId] = tr.topics;
+  }
 
-    for (const t of ts) {
-      // Try to find lectures embedded in the batch/topic response.
-      let rawLectures: any[] = [];
-      if (rawTopics.length > 0) {
-        const rawTopic = rawTopics.find(
-          (rt) => String(rt.id ?? rt.topicId ?? rt.topic_id ?? rt.tid ?? rt._id) === t.id
-        );
-        rawLectures = findLecturesArray(rawTopic);
-      }
+  // ---- Stage 3: Fetch lectures for ALL topics across ALL subjects in parallel ----
+  const allLectureTasks: Array<{ key: string; lectures: ApiLecture[] }> = [];
+  await Promise.all(
+    topicResults.map(async (tr) => {
+      const subj = subjects.find((s) => s.id === tr.subjectId);
+      const rawSubj = rawSubjects.find(
+        (s) => String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid) === tr.subjectId
+      ) ?? rawSubjects[subjects.indexOf(subj!)];
 
-      if (rawLectures.length === 0) {
-        // Fetch lectures via the gateway.
-        const fetchedLectures = await fetchAryaVidyaLectures(batchId, subj.id, t.id);
-        if (fetchedLectures) rawLectures = fetchedLectures;
-      }
+      await Promise.all(
+        tr.topics.map(async (t) => {
+          let rawLectures: any[] = [];
+          const rawTopics: any[] = findTopicsArray(rawSubj);
+          if (rawTopics.length > 0) {
+            const rawTopic = rawTopics.find(
+              (rt) => String(rt._id ?? rt.id ?? rt.topicId ?? rt.topic_id ?? rt.tid) === t.id
+            );
+            rawLectures = findLecturesArray(rawTopic);
+          }
 
-      const ls: ApiLecture[] = rawLectures.map((l) => normalizeLecture(l, subj.id, t.id)).filter((l) => l.id);
-      if (ls.length > 0) lectures[`${subj.id}__${t.id}`] = ls;
-    }
+          if (rawLectures.length === 0) {
+            const fetchedLectures = await fetchAryaVidyaLectures(batchId, tr.subjectId, t.id);
+            if (fetchedLectures) rawLectures = fetchedLectures;
+          }
+
+          const ls: ApiLecture[] = rawLectures
+            .map((l) => normalizeLecture(l, tr.subjectId, t.id))
+            .filter((l) => l.id);
+          if (ls.length > 0) allLectureTasks.push({ key: `${tr.subjectId}__${t.id}`, lectures: ls });
+        })
+      );
+    })
+  );
+
+  for (const task of allLectureTasks) {
+    lectures[task.key] = task.lectures;
   }
 
   return { subjects, topics, lectures };
@@ -434,7 +454,7 @@ export async function fetchAryaVidyaBatchContent(
 /** Fetch topics for a subject from the AryaVidya gateway. */
 async function fetchAryaVidyaTopics(batchId: string, subjectId: string): Promise<ApiTopic[] | null> {
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/subject/${batchId}/${subjectId}/topics`, 15000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/subject/${batchId}/${subjectId}/topics`, 8000);
     if (!raw || isEmptyResponse(raw)) return null;
 
     let arr: any[];
@@ -455,7 +475,7 @@ async function fetchAryaVidyaLectures(batchId: string, subjectId: string, topicI
   try {
     const raw = await fetchJson<any>(
       `${ARYAVIDYA_API_BASE}/subject/${batchId}/${subjectId}/topic/${topicId}/lectures`,
-      15000
+      8000
     );
     if (!raw || isEmptyResponse(raw)) return null;
 
@@ -572,7 +592,7 @@ export async function resolveAryaVidyaVideo(
   if (!getLiveEnabled()) return null;
   try {
     const url = `${ARYAVIDYA_API_BASE}/resolve?video_id=${encodeURIComponent(videoId)}&batch_id=${encodeURIComponent(batchId)}`;
-    const data = await fetchJson<any>(url, 15000);
+    const data = await fetchJson<any>(url, 8000);
     if (data?.ok && data?.stream_url) {
       return {
         stream_url: data.stream_url,
