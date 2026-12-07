@@ -371,13 +371,11 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 
 /**
  * Discover khazana API endpoints by fetching the AryaVidya SPA's JS bundles.
- * The SPA is a JS app that calls khazana APIs — the endpoint paths are
- * embedded in its compiled JS. This fetches the SPA HTML, finds all JS
- * bundle URLs, downloads them, and searches for "khazana" strings to
- * extract the actual API paths used by the frontend.
+ * Performs multiple extraction strategies: context around khazana occurrences,
+ * all API-like paths, .php endpoints, route definitions, and fetch calls.
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { spaHtml: "", jsBundles: [], khazanaMatches: [] };
+  const report: any = { spaHtml: "", jsBundles: [], khazanaMatches: [], apiPaths: [], khazanaContext: [] };
 
   // Step 1: Fetch the SPA HTML
   try {
@@ -389,13 +387,12 @@ async function khazanaDiscover(): Promise<Response> {
     report.spaHtml = html.slice(0, 500);
     report.spaHtmlLength = html.length;
 
-    // Step 2: Find all JS bundle URLs (script src attributes)
+    // Step 2: Find all JS bundle URLs
     const scriptRegex = /src\s*=\s*["']([^"']*\.js[^"']*)["']/gi;
     const scriptUrls: string[] = [];
     let m: RegExpExecArray | null;
     while ((m = scriptRegex.exec(html)) !== null) {
       const src = m[1];
-      // Resolve relative URLs
       const resolved = src.startsWith("http")
         ? src
         : `${ARYAVIDYA_BASE}/${src.replace(/^\//, "")}`;
@@ -403,13 +400,7 @@ async function khazanaDiscover(): Promise<Response> {
     }
     report.jsBundles = scriptUrls;
 
-    // Step 3: Also look for inline scripts with khazana references
-    const inlineKhazana = html.match(/khazana/gi);
-    if (inlineKhazana) {
-      report.inlineKhazanaCount = inlineKhazana.length;
-    }
-
-    // Step 4: Download each JS bundle and search for khazana endpoints
+    // Step 3: Download each JS bundle and search extensively
     for (const jsUrl of scriptUrls) {
       try {
         const jsRes = await fetch(jsUrl, {
@@ -418,49 +409,85 @@ async function khazanaDiscover(): Promise<Response> {
         });
         if (!jsRes.ok) continue;
         const jsText = await jsRes.text();
+        const source = jsUrl.split("/").pop() || jsUrl;
 
-        // Search for khazana-related API patterns in the JS
-        // Look for strings containing "khazana" that look like API paths
-        const patterns = [
-          /["'`]([^"'`]*khazana[^"'`]*)["'`]/gi,
-          /["'`](\/[^"'`]*khazana[^"'`]*)["'`]/gi,
-          /["'`](\/[^"'`]*batch[^"'`]*khazana[^"'`]*)["'`]/gi,
-          /["'`](\/[^"'`]*khazana[^"'`]*batch[^"'`]*)["'`]/gi,
-        ];
+        // Strategy A: Find all occurrences of khazana with surrounding context
+        let searchFrom = 0;
+        while (true) {
+          const idx = jsText.toLowerCase().indexOf("khazana", searchFrom);
+          if (idx === -1) break;
+          const start = Math.max(0, idx - 200);
+          const end = Math.min(jsText.length, idx + 200);
+          report.khazanaContext.push({ source, context: jsText.slice(start, end) });
+          searchFrom = idx + 1;
+          if (report.khazanaContext.length > 40) break;
+        }
 
-        for (const re of patterns) {
-          let match: RegExpExecArray | null;
-          while ((match = re.exec(jsText)) !== null) {
-            const found = match[1];
-            // Only keep strings that look like API paths (start with / and have khazana)
-            if (found.includes("khazana") && found.startsWith("/")) {
-              report.khazanaMatches.push({ source: jsUrl.split("/").pop(), match: found });
-            }
+        // Strategy B: Extract all API-like path strings
+        const apiPathRegex = /["'`](\/[a-zA-Z0-9_\-/]+\.[a-z]+(?:\?[^"'`]*)?|\/[a-zA-Z0-9_\-/]+(?:\/[a-zA-Z0-9_\-]+)+)["'`]/gi;
+        while ((m = apiPathRegex.exec(jsText)) !== null) {
+          const p = m[1];
+          if (
+            (p.includes("/v1/") || p.includes("/v3/") || p.includes("/batch-service/") ||
+             p.includes(".php") || p.includes("api") || p.includes("khazana") ||
+             p.includes("materials") || p.includes("resources") || p.includes("contents")) &&
+            p.length < 200
+          ) {
+            report.apiPaths.push({ source, path: p });
           }
         }
 
-        // Also search for API path patterns with template literals or concatenation
-        // Look for patterns like: `/v3/batches/${id}/khazana` or "/v1/.../khazana"
-        const templatePatterns = [
-          /["'`](\/v[13]\/[^"'`]*khazana[^"'`]*)["'`]/gi,
-          /["'`](\/batch-service\/[^"'`]*khazana[^"'`]*)["'`]/gi,
-          /["'`](\/v[13]\/batches\/[^"'`]*khazana[^"'`]*)["'`]/gi,
-        ];
-        for (const re of templatePatterns) {
-          let match: RegExpExecArray | null;
-          while ((match = re.exec(jsText)) !== null) {
-            const found = match[1];
-            report.khazanaMatches.push({ source: jsUrl.split("/").pop(), match: found });
+        // Strategy C: All string literals containing khazana
+        const stringKhazanaRegex = /["'`]([^"'`]{0,100}khazana[^"'`]{0,100})["'`]/gi;
+        while ((m = stringKhazanaRegex.exec(jsText)) !== null) {
+          report.khazanaMatches.push({ source, match: m[1] });
+        }
+
+        // Strategy D: Function/variable names with khazana
+        const idKhazanaRegex = /(function\s+\w*khazana\w*|const\s+\w*khazana\w*|let\s+\w*khazana\w*|var\s+\w*khazana\w*|khazana[A-Z]\w*)/gi;
+        while ((m = idKhazanaRegex.exec(jsText)) !== null) {
+          report.khazanaMatches.push({ source, type: "identifier", match: m[0] });
+        }
+
+        // Strategy E: fetch/axios calls near khazana
+        const fetchKhazanaRegex = /(fetch|axios\.\w+|\.get|\.post|\.request|url\s*:\s*)\s*[^,;]{0,200}khazana/gi;
+        while ((m = fetchKhazanaRegex.exec(jsText)) !== null) {
+          const start = Math.max(0, m.index - 80);
+          const end = Math.min(jsText.length, m.index + 200);
+          report.khazanaMatches.push({ source, type: "fetch-call", context: jsText.slice(start, end) });
+        }
+
+        // Strategy F: All .php endpoint references
+        const phpRegex = /["'`]([^"'`]*\.php[^"'`]*)["'`]/gi;
+        while ((m = phpRegex.exec(jsText)) !== null) {
+          const p = m[1];
+          if (p.length < 100) report.apiPaths.push({ source, path: p });
+        }
+
+        // Strategy G: Route/path definitions
+        const routeRegex = /(?:path|route|url|endpoint|api)\s*[:=]\s*["'`]([^"'`]{3,150})["'`]/gi;
+        while ((m = routeRegex.exec(jsText)) !== null) {
+          const p = m[1];
+          if (p.startsWith("/") && (p.includes("batch") || p.includes("subject") || p.includes("khazana") || p.includes("material") || p.includes("content"))) {
+            report.apiPaths.push({ source, path: p });
           }
         }
       } catch { /* skip bundle */ }
     }
 
-    // Deduplicate matches
-    const seen = new Set<string>();
+    // Deduplicate
+    const seenMatches = new Set<string>();
     report.khazanaMatches = report.khazanaMatches.filter((m: any) => {
-      if (seen.has(m.match)) return false;
-      seen.add(m.match);
+      const key = m.match ?? m.context ?? "";
+      if (seenMatches.has(key)) return false;
+      seenMatches.add(key);
+      return true;
+    });
+
+    const seenPaths = new Set<string>();
+    report.apiPaths = report.apiPaths.filter((p: any) => {
+      if (seenPaths.has(p.path)) return false;
+      seenPaths.add(p.path);
       return true;
     });
   } catch (err: any) {
