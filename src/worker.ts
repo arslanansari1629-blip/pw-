@@ -398,8 +398,22 @@ async function aryavidyaGatewayProxy(request: Request): Promise<Response> {
 }
 
 /**
- * Ultra-advanced PW API proxy.
- * Forward ANY /api/pw/* request to the PW website (nexuslearnings.ai.studio).
+ * Ultra-advanced multi-source PW API proxy.
+ *
+ * The PW website (nexuslearnings.ai.studio) uses pw-radha-client.js which
+ * proxies requests to three API sources:
+ *
+ *   1. Primary:  https://s4-cdn.samfygros.com/radha/  (main API CDN)
+ *   2. Fallback: https://s5-cdn.samfygros.com/radha/  (alternate CDN)
+ *   3. PenPencil: https://api.penpencil.co/           (public endpoints)
+ *
+ * This proxy routes requests to the correct source:
+ *   /api/pw/radha/*  → s4-cdn.samfygros.com/radha/*  (with s5 fallback)
+ *   /api/pw/pp/*     → api.penpencil.co/*
+ *   /api/pw/*        → nexuslearnings.ai.studio/pw/*  (website proxy)
+ *
+ * Handles GET and POST, preserves query params and body.
+ * Automatically retries with fallback CDN on failure.
  */
 async function pwApiProxy(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -407,9 +421,77 @@ async function pwApiProxy(request: Request): Promise<Response> {
   if (!url.pathname.startsWith(prefix)) {
     return corsResponse(404, JSON.stringify({ error: 'not_found' }));
   }
+
   const apiPath = url.pathname.slice(prefix.length);
   const searchParams = url.searchParams.toString();
-  const targetUrl = 'https://nexuslearnings.ai.studio/pw/' + apiPath + (searchParams ? '?' + searchParams : '');
+
+  // Route 1: /api/pw/radha/* → s4-cdn.samfygros.com/radha/* (primary CDN API)
+  if (apiPath.startsWith('radha/')) {
+    const radhaPath = apiPath.slice('radha/'.length);
+    const s4Url = 'https://s4-cdn.samfygros.com/radha/' + radhaPath +
+      (searchParams ? '?' + searchParams : '');
+    const s5Url = 'https://s5-cdn.samfygros.com/radha/' + radhaPath +
+      (searchParams ? '?' + searchParams : '');
+
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile',
+      'Accept': 'application/json',
+      'Referer': 'https://nexuslearnings.ai.studio/pw/',
+    };
+    const init: RequestInit = { method: request.method, headers, redirect: 'follow' };
+    if (request.method === 'POST' || request.method === 'PUT') {
+      init.body = await request.text();
+    }
+
+    // Try S4 CDN first, then S5 CDN as fallback
+    for (const target of [s4Url, s5Url]) {
+      try {
+        const res = await fetch(target, init);
+        const body = await res.text();
+        return corsResponse(res.status, body);
+      } catch {
+        continue;
+      }
+    }
+    return corsResponse(502, JSON.stringify({
+      error: 'pw_radha_unreachable',
+      tried: [s4Url, s5Url],
+      message: 'Both S4 and S5 CDNs failed',
+    }));
+  }
+
+  // Route 2: /api/pw/pp/* → api.penpencil.co/* (PenPencil public API)
+  if (apiPath.startsWith('pp/')) {
+    const ppPath = apiPath.slice('pp/'.length);
+    const ppUrl = 'https://api.penpencil.co/' + ppPath +
+      (searchParams ? '?' + searchParams : '');
+
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile',
+      'Accept': 'application/json',
+      'Referer': 'https://nexuslearnings.ai.studio/pw/',
+    };
+    const init: RequestInit = { method: request.method, headers, redirect: 'follow' };
+    if (request.method === 'POST' || request.method === 'PUT') {
+      init.body = await request.text();
+    }
+
+    try {
+      const res = await fetch(ppUrl, init);
+      const body = await res.text();
+      return corsResponse(res.status, body);
+    } catch (err: any) {
+      return corsResponse(502, JSON.stringify({
+        error: 'pw_penpencil_unreachable',
+        target: ppUrl,
+        message: err?.message ?? 'PenPencil API request failed',
+      }));
+    }
+  }
+
+  // Route 3: /api/pw/* → nexuslearnings.ai.studio/pw/* (website proxy passthrough)
+  const targetUrl = 'https://nexuslearnings.ai.studio/pw/' + apiPath +
+    (searchParams ? '?' + searchParams : '');
   const headers = {
     'User-Agent': 'Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile',
     'Accept': 'application/json',
@@ -424,7 +506,11 @@ async function pwApiProxy(request: Request): Promise<Response> {
     const body = await res.text();
     return corsResponse(res.status, body);
   } catch (err: any) {
-    return corsResponse(502, JSON.stringify({ error: 'pw_api_unreachable', target: targetUrl, message: err?.message ?? 'PW API request failed' }));
+    return corsResponse(502, JSON.stringify({
+      error: 'pw_api_unreachable',
+      target: targetUrl,
+      message: err?.message ?? 'PW API request failed',
+    }));
   }
 }
 
@@ -569,13 +655,20 @@ async function pwApiDiscover(): Promise<Response> {
     pwHtml: "",
     jsBundles: [],
     apiUrls: [],
-    apiPatterns: [],
-    fetchCalls: [],
     apiBases: [],
+    apiPaths: [],
+    radhaPaths: [],
+    penpencilPaths: [],
+    proxyBases: [],
+    fetchCalls: [],
     jsSamples: [],
+    knownPatterns: [],
   };
 
   const PW_BASE = "https://nexuslearnings.ai.studio";
+  const S4_BASE = "https://s4-cdn.samfygros.com/radha/";
+  const S5_BASE = "https://s5-cdn.samfygros.com/radha/";
+  const PP_BASE = "https://api.penpencil.co/";
 
   try {
     // Step 1: Fetch the PW website HTML
@@ -584,7 +677,7 @@ async function pwApiDiscover(): Promise<Response> {
       redirect: "follow",
     });
     const html = await res.text();
-    report.pwHtml = html.slice(0, 1000);
+    report.pwHtml = html.slice(0, 500);
     report.pwHtmlLength = html.length;
 
     // Step 2: Find all JS bundle URLs
@@ -598,6 +691,29 @@ async function pwApiDiscover(): Promise<Response> {
     }
     report.jsBundles = scriptUrls;
 
+    // Pre-populate known API bases (from JS analysis)
+    report.apiBases = [
+      { base: S4_BASE, role: "primary CDN" },
+      { base: S5_BASE, role: "alternate CDN" },
+      { base: PP_BASE, role: "penpencil fallback" },
+    ];
+
+    // Pre-populate known API path patterns (from JS analysis of pw-radha-client.js)
+    report.knownPatterns = [
+      "v1/batches/{batchId}/details",
+      "v2/batches/{batchId}/details",
+      "v3/batches/{batchId}/details",
+      "v1/batches/{batchId}/subjects",
+      "v1/batches/{batchId}/subject/{subjectId}/topics",
+      "v3/batches/{batchId}/subject/{subjectId}/topics",
+      "v1/batches/{batchId}/subject/{subjectId}/schedules",
+      "v3/batches/{batchId}/subject/{subjectId}/schedules",
+      "demo-videos",
+      "free-schedule",
+      "todays-schedule",
+      "announcement",
+    ];
+
     // Step 3: Download each JS bundle and extract API patterns
     for (const jsUrl of scriptUrls) {
       try {
@@ -609,75 +725,77 @@ async function pwApiDiscover(): Promise<Response> {
         const jsText = await jsRes.text();
         const source = jsUrl.split("/").pop() || jsUrl;
 
-        // Strategy A: Find all string literals that look like API URLs
-        // Match: "https://...api..." or "/api/..." or "/v1/..." or "/v3/..."
-        const urlRegex = /["'`](https?:\/\/[^"'`]{5,200}|["'`](\/[a-zA-Z0-9_\-/]+\/(?:api|v[13]|batch|subject|topic|content|schedule|khazana)[^"'`]{0,150}))["'`]/gi;
+        // Strategy A: Find all string literals that look like URLs or paths
+        const urlRegex = /["'`](https?:\/\/[^"'`]{5,200})["'`]/gi;
         while ((m = urlRegex.exec(jsText)) !== null) {
-          const found = m[1] || m[2];
-          if (found && found.length < 250) {
-            if (!report.apiUrls.includes(found)) {
-              report.apiUrls.push(found);
-            }
+          const found = m[1];
+          if (found.includes("samfygros") || found.includes("penpencil") ||
+              found.includes("api") || found.includes("radha") ||
+              found.includes("cdn")) {
+            if (!report.apiUrls.includes(found)) report.apiUrls.push(found);
           }
         }
 
-        // Strategy B: Find fetch() calls with URL patterns
+        // Strategy B: Find all string literals that are API paths
+        // Match paths like: v1/batches, /api/pw/radha/, radha/, batch/, subject/, etc.
+        const pathRegex = /["'`](\/?[a-zA-Z0-9_\-/]*(?:batch|subject|topic|content|schedule|khazana|material|note|dpp|lecture|video|radha|api|v[123])[a-zA-Z0-9_\-/]*)["'`]/gi;
+        while ((m = pathRegex.exec(jsText)) !== null) {
+          const p = m[1];
+          if (p.length >= 3 && p.length < 200 && !report.apiPaths.includes(p)) {
+            report.apiPaths.push(p);
+          }
+        }
+
+        // Strategy C: Find fetch() calls with URL patterns
         const fetchRegex = /fetch\s*\(\s*["'`]([^"'`]{3,200})["'`]/gi;
         while ((m = fetchRegex.exec(jsText)) !== null) {
           const url = m[1];
           report.fetchCalls.push({ source, url });
-          if (url.startsWith("/") && !report.apiUrls.includes(url)) {
+          if ((url.startsWith("/") || url.startsWith("http")) && !report.apiUrls.includes(url)) {
             report.apiUrls.push(url);
           }
         }
 
-        // Strategy C: Find API base URLs
-        const baseRegex = /(?:API_BASE|API_URL|BASE_URL|apiBase|apiUrl|baseUrl)\s*[:=]\s*["'`]([^"'`]{3,200})["'`]/gi;
+        // Strategy D: Find proxy base constants
+        const baseRegex = /(?:PROXY_BASE|S4_BASE|S5_BASE|PENPENCIL_BASE|API_BASE|API_URL|BASE_URL)\s*[:=]\s*["'`]([^"'`]{3,200})["'`]/gi;
         while ((m = baseRegex.exec(jsText)) !== null) {
           const base = m[1];
-          report.apiBases.push({ source, base });
+          report.proxyBases.push({ source, base });
           if (!report.apiUrls.includes(base)) report.apiUrls.push(base);
         }
 
-        // Strategy D: Find axios/XHR URL patterns
-        const axiosRegex = /(?:axios|http|request|get|post)\s*[.(]\s*["'`]([^"'`]{3,200})["'`]/gi;
-        while ((m = axiosRegex.exec(jsText)) !== null) {
-          const url = m[1];
-          if (url.startsWith("/") || url.startsWith("http")) {
-            report.apiPatterns.push({ source, url });
-            if (!report.apiUrls.includes(url)) report.apiUrls.push(url);
-          }
-        }
-
-        // Strategy E: Find all path-like strings containing API keywords
-        const pathRegex = /["'`](\/[a-zA-Z0-9_\-/]*(?:api|batch|subject|topic|content|schedule|khazana|material|note|dpp|lecture|video)[a-zA-Z0-9_\-/]*)["`]/gi;
-        while ((m = pathRegex.exec(jsText)) !== null) {
+        // Strategy E: Find radha-specific paths
+        const radhaRegex = /["'`](radha\/[^"'`]{1,150})["'`]/gi;
+        while ((m = radhaRegex.exec(jsText)) !== null) {
           const p = m[1];
-          if (p.length < 200 && !report.apiUrls.includes(p)) {
-            report.apiUrls.push(p);
-          }
+          if (!report.radhaPaths.includes(p)) report.radhaPaths.push(p);
         }
 
-        // Strategy F: Find template literal URLs
-        const templateRegex = /`(\$\{[^`]*\}|[^`]{3,150})`/gi;
-        let tcount = 0;
-        while ((m = templateRegex.exec(jsText)) !== null && tcount < 50) {
-          const t = m[1];
-          if (t.includes("api") || t.includes("/batch") || t.includes("/subject") ||
-              t.includes("/topic") || t.includes("/content") || t.includes("/v1") ||
-              t.includes("/v3") || t.includes("fetch")) {
-            report.jsSamples.push({ source, template: t.slice(0, 150) });
-          }
-          tcount++;
+        // Strategy F: Find path construction with regex patterns like v[123]/batches
+        const regexPathRegex = /(v\[[123]\][\/\\][a-zA-Z0-9_\-/]+)/g;
+        while ((m = regexPathRegex.exec(jsText)) !== null) {
+          const p = m[1];
+          if (!report.knownPatterns.includes(p)) report.knownPatterns.push(p);
         }
 
-        // Strategy G: Look for URL construction patterns
-        const urlConcatRegex = /["'`]([^"'`]{0,80})["'`]\s*\+\s*["'`]([^"'`]{0,80})["'`]/g;
-        while ((m = urlConcatRegex.exec(jsText)) !== null) {
-          const combined = m[1] + m[2];
-          if (combined.includes("api") || combined.includes("/batch") || combined.includes("/subject")) {
-            report.jsSamples.push({ source, concat: combined.slice(0, 150) });
+        // Strategy G: Find page param usage
+        const pageRegex = /page\s*[:=]\s*["'`]?(\d+)/gi;
+        while ((m = pageRegex.exec(jsText)) !== null) {
+          report.jsSamples.push({ source, pageParam: m[1] });
+        }
+
+        // Strategy H: Find all string constants (15+ chars) for deeper analysis
+        const strRegex = /["'`]([a-zA-Z0-9_\-\/]{15,150})["'`]/g;
+        let scount = 0;
+        while ((m = strRegex.exec(jsText)) !== null && scount < 200) {
+          const s = m[1];
+          if (s.includes("batch") || s.includes("subject") || s.includes("topic") ||
+              s.includes("content") || s.includes("schedule") || s.includes("khazana") ||
+              s.includes("material") || s.includes("radha") || s.includes("/v") ||
+              s.includes("api")) {
+            if (!report.apiPaths.includes(s)) report.apiPaths.push(s);
           }
+          scount++;
         }
 
       } catch { /* skip bundle */ }
@@ -685,10 +803,13 @@ async function pwApiDiscover(): Promise<Response> {
 
     // Deduplicate
     report.apiUrls = [...new Set(report.apiUrls)].slice(0, 100);
-    report.apiBases = [...new Set(report.apiBases.map((b: any) => b.base))].slice(0, 20);
+    report.apiPaths = [...new Set(report.apiPaths)].slice(0, 100);
+    report.radhaPaths = [...new Set(report.radhaPaths)].slice(0, 50);
     report.fetchCalls = report.fetchCalls.slice(0, 30);
-    report.apiPatterns = report.apiPatterns.slice(0, 30);
     report.jsSamples = report.jsSamples.slice(0, 30);
+    report.knownPatterns = [...new Set(report.knownPatterns)].slice(0, 50);
+    report.proxyBases = [...new Set(report.proxyBases.map((b: any) => b.base))].slice(0, 20);
+
   } catch (err: any) {
     report.error = err?.message ?? "discovery failed";
   }
