@@ -376,133 +376,136 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
- * Targeted khazana API discovery.
- * Fetches the SPA JS and the batch-cache.js, then decodes the obfuscated
- * string table using the XOR key. Only decodes strings that could be
- * API paths to stay within Worker limits.
+ * Direct khazana endpoint probe.
+ * Uses the known batch/subject/chapter/topic IDs to try every reasonable
+ * khazana API endpoint pattern. Returns which patterns work with sample data.
+ * Also dumps the SPA HTML context around inline "khazana" references.
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { routePatterns: [], batchCache: "", stringArray: [], decodedPaths: [] };
-  const XOR_KEY = "fgsbhv235793853rifjb";
+  const report: any = { inlineKhazanaContext: [], probes: {}, workingEndpoints: [] };
 
-  function xorDecode(str: string): string {
-    const out: number[] = [];
-    for (let i = 0; i < str.length; i++) {
-      out.push(str.charCodeAt(i) ^ XOR_KEY.charCodeAt(i % XOR_KEY.length));
-    }
-    return String.fromCharCode(...out);
-  }
+  // Known IDs from the user's khazana URL
+  const BID = "6acc6da838f6f1f44a229f61";
+  const SID = "698093f36215d94f99128b8b";
+  const CID = "698093feb76dc69f323d1c26";
+  const TID = "69809454a4cd915298d3225d";
 
   try {
-    // Step 1: Fetch the SPA HTML to find all JS URLs
+    // Step 1: Fetch SPA HTML and find inline khazana context
     const res = await fetch(`${ARYAVIDYA_BASE}/index.php`, {
       headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
       redirect: "follow",
     });
     const html = await res.text();
 
-    const scriptRegex = /src\s*=\s*["']([^"']*\.js[^"']*)["']/gi;
-    const scriptUrls: string[] = [];
-    let m: RegExpExecArray | null;
-    while ((m = scriptRegex.exec(html)) !== null) {
-      const src = m[1];
-      const resolved = src.startsWith("http") ? src : `${ARYAVIDYA_BASE}/${src.replace(/^\//, "")}`;
-      scriptUrls.push(resolved);
+    let searchFrom = 0;
+    while (report.inlineKhazanaContext.length < 5) {
+      const idx = html.toLowerCase().indexOf("khazana", searchFrom);
+      if (idx === -1) break;
+      const start = Math.max(0, idx - 300);
+      const end = Math.min(html.length, idx + 300);
+      report.inlineKhazanaContext.push(html.slice(start, end));
+      searchFrom = idx + 1;
     }
 
-    // Step 2: Fetch batch-cache.js from Netlify (may contain API mappings)
-    for (const url of scriptUrls) {
-      if (url.includes("batch-cache")) {
-        try {
-          const bcRes = await fetch(url, {
-            headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
-            redirect: "follow",
-          });
-          if (bcRes.ok) {
-            const bcText = await bcRes.text();
-            report.batchCache = bcText.slice(0, 3000);
-            // Search for khazana or API paths in batch-cache
-            const bcKhazana = bcText.match(/["'`]([^"'`]*khazana[^"'`]*)["'`]/gi);
-            if (bcKhazana) report.batchCacheKhazana = bcKhazana.slice(0, 10);
-            const bcApi = bcText.match(/["'`](\/(?:v[13]|batch-service)\/[^"'`]{0,100})["'`]/gi);
-            if (bcApi) report.batchCacheApiPaths = bcApi.slice(0, 20);
-          }
-        } catch { /* skip */ }
-      }
-    }
+    // Step 2: Build comprehensive khazana endpoint patterns
+    // Using known IDs to test every reasonable pattern
+    const patterns: { name: string; path: string }[] = [];
 
-    // Step 3: Fetch the main script.js and extract the string array
-    for (const url of scriptUrls) {
-      if (!url.includes("script.js")) continue;
-      const jsRes = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
-        redirect: "follow",
-      });
-      if (!jsRes.ok) continue;
-      const jsText = await jsRes.text();
+    // Batch-level khazana
+    const batchPatterns = [
+      `/v3/batches/${BID}/khazana`,
+      `/v1/batches/${BID}/khazana`,
+      `/v3/batches/${BID}/khazana/subjects`,
+      `/v1/batches/${BID}/khazana/subjects`,
+      `/v3/batches/${BID}/khazana/subject`,
+      `/v1/batches/${BID}/khazana/subject`,
+      `/batch-service/v3/batch-khazana/${BID}`,
+      `/batch-service/v3/batch-khazana/${BID}/subjects`,
+      `/v3/batches/${BID}/study-materials`,
+      `/v1/batches/${BID}/study-materials`,
+      `/v3/batches/${BID}/materials`,
+      `/v1/batches/${BID}/materials`,
+      `/v3/batches/${BID}/resources`,
+      `/v1/batches/${BID}/resources`,
+    ];
+    for (const p of batchPatterns) patterns.push({ name: p, path: p });
 
-      // Extract route patterns (already visible as plain text)
-      const routeRegex = /\/\\?[\/a-zA-Z0-9_*+?:()\\[\]^${}|.\-]*khazana[a-zA-Z0-9_*+?:()\\[\]^${}|.\-/]*/gi;
-      while ((m = routeRegex.exec(jsText)) !== null) {
-        report.routePatterns.push(m[0]);
-      }
+    // Subject-level khazana
+    const subjectPatterns = [
+      `/v3/batches/${BID}/subject/${SID}/khazana`,
+      `/v1/batches/${BID}/subject/${SID}/khazana`,
+      `/v3/batches/${BID}/subject/${SID}/khazana/chapters`,
+      `/v1/batches/${BID}/subject/${SID}/khazana/chapters`,
+      `/v3/batches/${BID}/subject/${SID}/khazana/topics`,
+      `/v1/batches/${BID}/subject/${SID}/khazana/topics`,
+      `/v3/batches/${BID}/subject/${SID}/khazana/materials`,
+      `/v1/batches/${BID}/subject/${SID}/khazana/materials`,
+      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}`,
+      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapters`,
+      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/topics`,
+      `/v3/batches/${BID}/subject/${SID}/materials`,
+      `/v1/batches/${BID}/subject/${SID}/materials`,
+      `/v3/batches/${BID}/subject/${SID}/resources`,
+      `/v1/batches/${BID}/subject/${SID}/resources`,
+      `/v3/batches/${BID}/subject/${SID}/study-materials`,
+      `/v1/batches/${BID}/subject/${SID}/study-materials`,
+    ];
+    for (const p of subjectPatterns) patterns.push({ name: p, path: p });
 
-      // Find the string array: look for a large array assignment
-      // Pattern: const xxx = ["...", "...", ...] or var xxx = ["...", ...]
-      // The array elements might be XOR-encoded strings
-      const arrayMatch = jsText.match(/(?:const|let|var)\s+\S+\s*=\s*\[((?:[^\[\]]|\\.){50,50000})\]/s);
-      if (arrayMatch) {
-        // Extract individual string elements
-        const elements = arrayMatch[1].match(/["'`]([^"'`]{2,200})["'`]/g) || [];
-        report.stringArray = elements.map(e => e.replace(/^["'`]|["'`]$/g, ""));
+    // Chapter-level khazana
+    const chapterPatterns = [
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/khazana`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/khazana`,
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/khazana/materials`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/khazana/materials`,
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/khazana/topics`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/khazana/topics`,
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/materials`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/materials`,
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/resources`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/resources`,
+      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}`,
+      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}/materials`,
+      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}/topics`,
+    ];
+    for (const p of chapterPatterns) patterns.push({ name: p, path: p });
 
-        // Try XOR-decoding each element and check if it looks like an API path
-        for (const raw of report.stringArray) {
-          try {
-            const decoded = xorDecode(raw);
-            // Check if decoded looks like an API path
-            if (decoded.startsWith("/") && decoded.length < 150 &&
-                (decoded.includes("batch") || decoded.includes("khazana") ||
-                 decoded.includes("subject") || decoded.includes("material") ||
-                 decoded.includes("content") || decoded.includes("v1") ||
-                 decoded.includes("v3"))) {
-              report.decodedPaths.push(decoded);
-            }
-          } catch { /* skip */ }
+    // Topic-level khazana (deepest)
+    const topicPatterns = [
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/khazana`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/khazana`,
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/materials`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/materials`,
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/resources`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/resources`,
+      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}`,
+      `/batch-service/v3/batch-khazana/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}/materials`,
+      `/v3/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}`,
+      `/v1/batches/${BID}/subject/${SID}/chapter/${CID}/topic/${TID}`,
+    ];
+    for (const p of topicPatterns) patterns.push({ name: p, path: p });
 
-          // Also check raw string
-          if (raw.startsWith("/") && raw.length < 150 &&
-              (raw.includes("khazana") || raw.includes("batch") ||
-               raw.includes("material") || raw.includes("subject"))) {
-            report.decodedPaths.push(raw);
-          }
+    // Step 3: Probe each pattern
+    for (const { name, path } of patterns) {
+      try {
+        const data = await aryavidyaGatewayGet(path);
+        const len = Array.isArray(data) ? data.length : (data ? Object.keys(data).length : 0);
+        if (len > 0) {
+          const sample = Array.isArray(data) && data.length > 0
+            ? JSON.stringify(data[0]).slice(0, 400)
+            : JSON.stringify(data).slice(0, 400);
+          report.probes[name] = { ok: true, count: len, sample };
+          report.workingEndpoints.push(name);
+        } else {
+          report.probes[name] = { ok: true, count: 0 };
         }
-      }
-
-      // Also try: find all XOR-encoded strings and decode them
-      // Look for strings that are valid base64 (likely encoded)
-      const b64Regex = /["'`]([A-Za-z0-9+/=]{20,200})["'`]/g;
-      const decodedCount = 0;
-      while ((m = b64Regex.exec(jsText)) !== null && decodedCount < 50) {
-        const raw = m[1];
-        try {
-          const decoded = xorDecode(raw);
-          if (decoded.startsWith("/") && decoded.length < 150 &&
-              (decoded.includes("batch") || decoded.includes("khazana") ||
-               decoded.includes("subject") || decoded.includes("material") ||
-               decoded.includes("v1") || decoded.includes("v3"))) {
-            report.decodedPaths.push(decoded);
-          }
-        } catch { /* skip */ }
+      } catch (err: any) {
+        report.probes[name] = { ok: false, error: err?.message?.slice(0, 100) ?? "failed" };
       }
     }
-
-    // Deduplicate
-    report.routePatterns = [...new Set(report.routePatterns)];
-    report.decodedPaths = [...new Set(report.decodedPaths)];
-    report.stringArray = report.stringArray.slice(0, 50);
   } catch (err: any) {
-    report.error = err?.message ?? "discovery failed";
+    report.error = err?.message ?? "probe failed";
   }
 
   return corsResponse(200, JSON.stringify(report, null, 2));
