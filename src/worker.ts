@@ -376,64 +376,131 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
- * Lightweight khazana endpoint discovery.
- * Fetches the SPA JS, does minimal string search (no heavy deobfuscation),
- * and returns context around "khazana" occurrences. Stays well within
- * Worker CPU/memory limits.
+ * Targeted khazana API discovery.
+ * Fetches the SPA JS and the batch-cache.js, then decodes the obfuscated
+ * string table using the XOR key. Only decodes strings that could be
+ * API paths to stay within Worker limits.
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { jsUrls: [], khazanaContext: [], routePatterns: [] };
+  const report: any = { routePatterns: [], batchCache: "", stringArray: [], decodedPaths: [] };
+  const XOR_KEY = "fgsbhv235793853rifjb";
+
+  function xorDecode(str: string): string {
+    const out: number[] = [];
+    for (let i = 0; i < str.length; i++) {
+      out.push(str.charCodeAt(i) ^ XOR_KEY.charCodeAt(i % XOR_KEY.length));
+    }
+    return String.fromCharCode(...out);
+  }
 
   try {
-    // Step 1: Fetch the SPA HTML to find the main script.js URL
+    // Step 1: Fetch the SPA HTML to find all JS URLs
     const res = await fetch(`${ARYAVIDYA_BASE}/index.php`, {
       headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
       redirect: "follow",
     });
     const html = await res.text();
 
-    // Find the main app script (stream.aryavidya.cc/assets/js/script.js)
-    const scriptRegex = /src\s*=\s*["']([^"']*script\.js[^"']*)["']/gi;
-    let m: RegExpExecArray | null;
+    const scriptRegex = /src\s*=\s*["']([^"']*\.js[^"']*)["']/gi;
     const scriptUrls: string[] = [];
+    let m: RegExpExecArray | null;
     while ((m = scriptRegex.exec(html)) !== null) {
       const src = m[1];
       const resolved = src.startsWith("http") ? src : `${ARYAVIDYA_BASE}/${src.replace(/^\//, "")}`;
       scriptUrls.push(resolved);
     }
-    report.jsUrls = scriptUrls;
 
-    // Step 2: Download the main JS and extract khazana context + route patterns
-    for (const jsUrl of scriptUrls) {
-      try {
-        const jsRes = await fetch(jsUrl, {
-          headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
-          redirect: "follow",
-        });
-        if (!jsRes.ok) continue;
-        const jsText = await jsRes.text();
-
-        // Extract khazana context (limited to 15 matches to stay lightweight)
-        let searchFrom = 0;
-        while (report.khazanaContext.length < 15) {
-          const idx = jsText.toLowerCase().indexOf("khazana", searchFrom);
-          if (idx === -1) break;
-          const start = Math.max(0, idx - 100);
-          const end = Math.min(jsText.length, idx + 100);
-          report.khazanaContext.push(jsText.slice(start, end));
-          searchFrom = idx + 1;
-        }
-
-        // Extract route regex patterns containing khazana
-        const routeRegex = /\/\\?[\/a-zA-Z0-9_*+?:()\\[\]^${}|.\-]*khazana[a-zA-Z0-9_*+?:()\\[\]^${}|.\-/]*/gi;
-        while ((m = routeRegex.exec(jsText)) !== null) {
-          report.routePatterns.push(m[0]);
-        }
-      } catch { /* skip */ }
+    // Step 2: Fetch batch-cache.js from Netlify (may contain API mappings)
+    for (const url of scriptUrls) {
+      if (url.includes("batch-cache")) {
+        try {
+          const bcRes = await fetch(url, {
+            headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
+            redirect: "follow",
+          });
+          if (bcRes.ok) {
+            const bcText = await bcRes.text();
+            report.batchCache = bcText.slice(0, 3000);
+            // Search for khazana or API paths in batch-cache
+            const bcKhazana = bcText.match(/["'`]([^"'`]*khazana[^"'`]*)["'`]/gi);
+            if (bcKhazana) report.batchCacheKhazana = bcKhazana.slice(0, 10);
+            const bcApi = bcText.match(/["'`](\/(?:v[13]|batch-service)\/[^"'`]{0,100})["'`]/gi);
+            if (bcApi) report.batchCacheApiPaths = bcApi.slice(0, 20);
+          }
+        } catch { /* skip */ }
+      }
     }
 
-    // Deduplicate route patterns
+    // Step 3: Fetch the main script.js and extract the string array
+    for (const url of scriptUrls) {
+      if (!url.includes("script.js")) continue;
+      const jsRes = await fetch(url, {
+        headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
+        redirect: "follow",
+      });
+      if (!jsRes.ok) continue;
+      const jsText = await jsRes.text();
+
+      // Extract route patterns (already visible as plain text)
+      const routeRegex = /\/\\?[\/a-zA-Z0-9_*+?:()\\[\]^${}|.\-]*khazana[a-zA-Z0-9_*+?:()\\[\]^${}|.\-/]*/gi;
+      while ((m = routeRegex.exec(jsText)) !== null) {
+        report.routePatterns.push(m[0]);
+      }
+
+      // Find the string array: look for a large array assignment
+      // Pattern: const xxx = ["...", "...", ...] or var xxx = ["...", ...]
+      // The array elements might be XOR-encoded strings
+      const arrayMatch = jsText.match(/(?:const|let|var)\s+\S+\s*=\s*\[((?:[^\[\]]|\\.){50,50000})\]/s);
+      if (arrayMatch) {
+        // Extract individual string elements
+        const elements = arrayMatch[1].match(/["'`]([^"'`]{2,200})["'`]/g) || [];
+        report.stringArray = elements.map(e => e.replace(/^["'`]|["'`]$/g, ""));
+
+        // Try XOR-decoding each element and check if it looks like an API path
+        for (const raw of report.stringArray) {
+          try {
+            const decoded = xorDecode(raw);
+            // Check if decoded looks like an API path
+            if (decoded.startsWith("/") && decoded.length < 150 &&
+                (decoded.includes("batch") || decoded.includes("khazana") ||
+                 decoded.includes("subject") || decoded.includes("material") ||
+                 decoded.includes("content") || decoded.includes("v1") ||
+                 decoded.includes("v3"))) {
+              report.decodedPaths.push(decoded);
+            }
+          } catch { /* skip */ }
+
+          // Also check raw string
+          if (raw.startsWith("/") && raw.length < 150 &&
+              (raw.includes("khazana") || raw.includes("batch") ||
+               raw.includes("material") || raw.includes("subject"))) {
+            report.decodedPaths.push(raw);
+          }
+        }
+      }
+
+      // Also try: find all XOR-encoded strings and decode them
+      // Look for strings that are valid base64 (likely encoded)
+      const b64Regex = /["'`]([A-Za-z0-9+/=]{20,200})["'`]/g;
+      const decodedCount = 0;
+      while ((m = b64Regex.exec(jsText)) !== null && decodedCount < 50) {
+        const raw = m[1];
+        try {
+          const decoded = xorDecode(raw);
+          if (decoded.startsWith("/") && decoded.length < 150 &&
+              (decoded.includes("batch") || decoded.includes("khazana") ||
+               decoded.includes("subject") || decoded.includes("material") ||
+               decoded.includes("v1") || decoded.includes("v3"))) {
+            report.decodedPaths.push(decoded);
+          }
+        } catch { /* skip */ }
+      }
+    }
+
+    // Deduplicate
     report.routePatterns = [...new Set(report.routePatterns)];
+    report.decodedPaths = [...new Set(report.decodedPaths)];
+    report.stringArray = report.stringArray.slice(0, 50);
   } catch (err: any) {
     report.error = err?.message ?? "discovery failed";
   }
