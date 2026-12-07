@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   deploy:
@@ -30,7 +31,6 @@ jobs:
         run: npm run build
 
       - name: Deploy to Cloudflare Workers
-        id: deploy
         run: |
           echo "=== wrangler version ==="
           npx wrangler --version
@@ -45,19 +45,18 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-      - name: Show deploy log
+      - name: Post deploy log to issue
         if: always()
-        run: |
-          echo "## Deploy Log Output" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          cat /tmp/deploy-log.txt 2>/dev/null || echo "No deploy log found"
-          echo '```' >> $GITHUB_STEP_SUMMARY
-
-      - name: Upload deploy log
-        if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/github-script@v7
         with:
-          name: deploy-log
-          path: /tmp/deploy-log.txt
-          if-no-files-found: ignore
+          script: |
+            const fs = require('fs');
+            let log = '';
+            try { log = fs.readFileSync('/tmp/deploy-log.txt', 'utf8'); } catch(e) { log = 'No log found'; }
+            const title = `Deploy log: run ${{ github.run_id }} (${{ github.run_conclusion }})`;
+            await github.rest.issues.create({
+              owner: '${{ github.repository_owner }}',
+              repo: '${{ github.repository }}',
+              title: title,
+              body: '```\n' + log + '\n```\n\nCommit: ${{ github.sha }}\nBranch: ${{ github.ref }}'
+            });
