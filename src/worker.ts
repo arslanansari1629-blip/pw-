@@ -971,6 +971,111 @@ async function pwTopicContentFetch(batchId: string, subjectId: string, topicId: 
   return corsResponse(200, JSON.stringify(report, null, 2));
 }
 
+/**
+ * PW topic content diagnostic — tests each endpoint URL individually
+ * and reports HTTP status, response body, and headers. This helps
+ * debug why content endpoints return empty.
+ */
+async function pwTopicContentDiag(batchId: string, subjectId: string, topicId: string): Promise<Response> {
+  const S4 = "https://s4-cdn.samfygros.com/radha";
+  const S5 = "https://s5-cdn.samfygros.com/radha";
+  const PP = "https://api.penpencil.co";
+  const PW = "https://nexuslearnings.ai.studio";
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+    "Accept": "application/json",
+    "Referer": "https://nexuslearnings.ai.studio/pw/",
+    "Accept-Language": "en-US,en;q=0.9",
+  };
+
+  const report: any = {
+    batchId, subjectId, topicId,
+    tests: [],
+  };
+
+  // Build test URLs for each base × each content endpoint
+  const endpoints: { label: string; path: string }[] = [
+    { label: "lectures_v2_s4", path: `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=videos&tag=${topicId}` },
+    { label: "lectures_v2_pp", path: `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=videos&tag=${topicId}` },
+    { label: "lectures_batchsvc_s4", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=LECTURES&tagId=${topicId}` },
+    { label: "lectures_batchsvc_pp", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=LECTURES&tagId=${topicId}` },
+    { label: "notes_v2_s4", path: `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=notes&tag=${topicId}` },
+    { label: "notes_batchsvc_pp", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=NOTES&tagId=${topicId}` },
+    { label: "dppnotes_v2_s4", path: `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DppNotes&tag=${topicId}` },
+    { label: "dppquiz_test_s4", path: `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1` },
+    { label: "dppquiz_test_pp", path: `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1` },
+    { label: "dppvideos_v2_s4", path: `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DppVideos&tag=${topicId}` },
+    { label: "topics_v1_pp", path: `/v1/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50` },
+    { label: "topics_v2_s4", path: `/v2/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50` },
+    { label: "batch_details_pp", path: `/v3/batches/${batchId}/details` },
+    { label: "contents_v1_s4", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&tag=${topicId}` },
+    { label: "contents_v3_s4", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&tag=${topicId}` },
+    { label: "schedule_v1_s4", path: `/v1/batches/${batchId}/subject/${subjectId}/schedules?page=1&limit=50&tag=${topicId}` },
+    { label: "schedule_v1_pp", path: `/v1/batches/${batchId}/subject/${subjectId}/schedules?page=1&limit=50&tag=${topicId}` },
+    { label: "topic_contents_v1_s4", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/contents?page=1&limit=50` },
+    { label: "topic_details_v1_s4", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}` },
+    { label: "radha_proxy_v2", path: `/api/pw/radha/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=videos&tag=${topicId}` },
+  ];
+
+  const bases = [
+    { base: S4, label: "s4cdn" },
+    { base: S5, label: "s5cdn" },
+    { base: PP, label: "penpencil" },
+    { base: PW, label: "pwwebsite" },
+  ];
+
+  for (const ep of endpoints) {
+    // Determine which bases to try based on label
+    let basesToTry: typeof bases;
+    if (ep.label.includes("pp")) basesToTry = [{ base: PP, label: "penpencil" }];
+    else if (ep.label.includes("s4")) basesToTry = [{ base: S4, label: "s4cdn" }, { base: S5, label: "s5cdn" }];
+    else if (ep.label.includes("radha_proxy")) basesToTry = [{ base: PW, label: "pwwebsite" }];
+    else basesToTry = bases;
+
+    for (const b of basesToTry) {
+      const url = b.base + ep.path;
+      try {
+        const res = await fetch(url, { headers, redirect: "follow" });
+        const text = await res.text();
+        let bodyPreview = text.slice(0, 300);
+        let itemCount = 0;
+        try {
+          const json = JSON.parse(text);
+          const data = json.data;
+          if (Array.isArray(data)) itemCount = data.length;
+          else if (data) {
+            if (Array.isArray(data.list)) itemCount = data.list.length;
+            else if (Array.isArray(data.contents)) itemCount = data.contents.length;
+            else if (Array.isArray(data.topics)) itemCount = data.topics.length;
+            else if (Array.isArray(data.schedules)) itemCount = data.schedules.length;
+            else if (Array.isArray(data.items)) itemCount = data.items.length;
+          }
+        } catch {}
+
+        report.tests.push({
+          label: ep.label,
+          base: b.label,
+          url: url,
+          status: res.status,
+          itemCount: itemCount,
+          bodyPreview: bodyPreview,
+          contentType: res.headers.get("content-type"),
+        });
+      } catch (err: any) {
+        report.tests.push({
+          label: ep.label,
+          base: b.label,
+          url: url,
+          status: 0,
+          error: err?.message ?? "network_error",
+        });
+      }
+    }
+  }
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
 async function pwApiProxy(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const prefix = '/api/pw/';
@@ -2053,6 +2158,20 @@ export default {
         catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_fetch_topic_failed", message: err?.message ?? "failed" })); }
       }
       return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-fetch-topic/{batchId}/{subjectId}/{topicId}" }));
+    }
+
+    // --- PW topic content diagnostic: test each endpoint URL individually ---
+    // Format: /api/aryavidya/_pw-diag-topic/{batchId}/{subjectId}/{topicId}
+    if (url.pathname.startsWith("/api/aryavidya/_pw-diag-topic/")) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      const bid = parts[3];
+      const sid = parts[4];
+      const tid = parts[5];
+      if (bid && sid && tid) {
+        try { return await pwTopicContentDiag(bid, sid, tid); }
+        catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_diag_failed", message: err?.message ?? "failed" })); }
+      }
+      return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-diag-topic/{batchId}/{subjectId}/{topicId}" }));
     }
 
     // --- PW page-level discovery: extract inline JS API calls from a PW page ---
