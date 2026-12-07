@@ -1,16 +1,11 @@
 name: Deploy to Cloudflare Workers
 
 on:
+  push:
+    branches:
+      - arena/182c1438-pw
+      - main
   workflow_dispatch:
-    inputs:
-      cloudflare_api_token:
-        description: 'Cloudflare API Token'
-        required: true
-        type: string
-      cloudflare_account_id:
-        description: 'Cloudflare Account ID'
-        required: true
-        type: string
 
 jobs:
   deploy:
@@ -34,5 +29,5 @@ jobs:
       - name: Deploy to Cloudflare Workers
         run: npx wrangler deploy
         env:
-          CLOUDFLARE_API_TOKEN: ${{ github.event.inputs.cloudflare_api_token }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ github.event.inputs.cloudflare_account_id }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
