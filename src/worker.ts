@@ -223,35 +223,137 @@ async function aryavidyaTopicLectures(batchId: string, subjectId: string, topicI
 
 /**
  * Fetch khazana (study materials) for a batch via the XOR gateway.
- * Tries multiple known endpoint patterns; returns whatever works.
- * Never throws — returns empty array if all patterns fail, so the UI
- * shows "No materials available" instead of an error.
+ * Uses the AryaVidya khazana API structure:
+ *   /v3/batches/{B}/khazana/subjects          → list of subjects with khazana
+ *   /v1/batches/{B}/subject/{S}/khazana      → khazana items for a subject
+ *   /batch-service/v3/batch-khazana/{B}/subject/{S}/chapter/{C}/materials
+ *                                             → materials for a chapter
+ * Returns all khazana items flattened across subjects and chapters.
+ * Never throws — returns empty array if all patterns fail.
  */
 async function aryavidyaKhazana(batchId: string): Promise<Response> {
-  const patterns = [
-    `/v3/batches/${batchId}/khazana`,
-    `/v1/batches/${batchId}/khazana`,
-    `/batch-service/v3/batch-khazana/${batchId}`,
-    `/v3/batches/${batchId}/materials`,
-    `/v1/batches/${batchId}/materials`,
-    `/batch-service/v3/batch-materials/${batchId}`,
-    `/v3/batches/${batchId}/resources`,
-    `/v1/batches/${batchId}/resources`,
-  ];
+  const items: any[] = [];
 
-  for (const pattern of patterns) {
+  // --- Step 1: Fetch khazana subjects list ---
+  let khazanaSubjects: any[] = [];
+  const subjectPatterns = [
+    `/v3/batches/${batchId}/khazana/subjects`,
+    `/v1/batches/${batchId}/khazana`,
+    `/v1/batches/${batchId}/khazana/subjects`,
+  ];
+  for (const pattern of subjectPatterns) {
     try {
       const data = await aryavidyaGatewayGet(pattern);
-      if (data && (Array.isArray(data) ? data.length > 0 : Object.keys(data).length > 0)) {
-        return corsResponse(200, JSON.stringify({ khazana: data, source: pattern, total: Array.isArray(data) ? data.length : Object.keys(data).length }));
+      if (Array.isArray(data)) {
+        khazanaSubjects = data;
+        break;
+      } else if (data && typeof data === "object") {
+        const arr = data.subjects ?? data.list ?? data.data ?? [];
+        if (Array.isArray(arr) && arr.length > 0) {
+          khazanaSubjects = arr;
+          break;
+        }
       }
-    } catch {
-      // Try next pattern
-    }
+    } catch { /* try next */ }
   }
 
-  // All patterns failed — return empty, never error.
-  return corsResponse(200, JSON.stringify({ khazana: [], total: 0, source: null }));
+  // --- Step 2: Fetch khazana items for each subject ---
+  await Promise.all(
+    khazanaSubjects.map(async (s) => {
+      const sid = s._id ?? s.id ?? s.subjectId ?? s.subject_id;
+      if (!sid) return;
+
+      // Try subject-level khazana
+      const subjectPatterns2 = [
+        `/v1/batches/${batchId}/subject/${sid}/khazana`,
+        `/v3/batches/${batchId}/subject/${sid}/khazana`,
+        `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}`,
+      ];
+      for (const pattern of subjectPatterns2) {
+        try {
+          const data = await aryavidyaGatewayGet(pattern);
+          if (Array.isArray(data) && data.length > 0) {
+            for (const item of data) {
+              items.push({
+                ...item,
+                subject: s.subject ?? s.name ?? s.subjectName ?? "",
+                subject_id: sid,
+              });
+            }
+            return; // found items, no need to try chapter-level
+          } else if (data && typeof data === "object") {
+            const arr = data.materials ?? data.items ?? data.list ?? data.contents ?? data.data ?? [];
+            if (Array.isArray(arr) && arr.length > 0) {
+              for (const item of arr) {
+                items.push({
+                  ...item,
+                  subject: s.subject ?? s.name ?? s.subjectName ?? "",
+                  subject_id: sid,
+                });
+              }
+              return;
+            }
+          }
+        } catch { /* try next */ }
+      }
+
+      // --- Step 3: Try chapter-level materials ---
+      // Fetch chapters/topics for this subject first
+      let chapters: any[] = [];
+      try {
+        const topicsData = await aryavidyaGatewayGet(
+          `/v1/batches/${batchId}/subject/${sid}/topics?page=1&limit=50`
+        );
+        chapters = Array.isArray(topicsData) ? topicsData : (topicsData?.topics ?? topicsData?.list ?? []);
+      } catch { /* skip chapter-level */ }
+
+      await Promise.all(
+        chapters.map(async (ch) => {
+          const cid = ch._id ?? ch.id ?? ch.topicId ?? ch.topic_id;
+          if (!cid) return;
+          const chapterPatterns = [
+            `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}/materials`,
+            `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/materials`,
+            `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana`,
+            `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}`,
+          ];
+          for (const pattern of chapterPatterns) {
+            try {
+              const data = await aryavidyaGatewayGet(pattern);
+              if (Array.isArray(data) && data.length > 0) {
+                for (const item of data) {
+                  items.push({
+                    ...item,
+                    subject: s.subject ?? s.name ?? s.subjectName ?? "",
+                    subject_id: sid,
+                    chapter: ch.name ?? ch.topic ?? ch.title ?? "",
+                    chapter_id: cid,
+                  });
+                }
+                return;
+              } else if (data && typeof data === "object") {
+                const arr = data.materials ?? data.items ?? data.list ?? data.contents ?? data.data ?? [];
+                if (Array.isArray(arr) && arr.length > 0) {
+                  for (const item of arr) {
+                    items.push({
+                      ...item,
+                      subject: s.subject ?? s.name ?? s.subjectName ?? "",
+                      subject_id: sid,
+                      chapter: ch.name ?? ch.topic ?? ch.title ?? "",
+                      chapter_id: cid,
+                    });
+                  }
+                  return;
+                }
+              }
+            } catch { /* try next */ }
+          }
+        })
+      );
+    })
+  );
+
+  return corsResponse(200, JSON.stringify({ khazana: items, total: items.length }));
 }
 
 // ===========================================================================

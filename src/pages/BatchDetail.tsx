@@ -262,8 +262,11 @@ export function BatchDetail() {
                     </div>
                     <div className="av-khazana-card__body">
                       <span className="av-khazana-card__title">{item.title}</span>
-                      {item.subject && (
-                        <span className="av-khazana-card__subject">{item.subject}</span>
+                      {(item.subject || item.chapter) && (
+                        <span className="av-khazana-card__subject">
+                          {item.subject && <>{item.subject}</>}
+                          {item.chapter && (item.subject ? " · " : "")}{item.chapter}
+                        </span>
                       )}
                       {item.type && (
                         <span className="av-khazana-card__type">{item.type}</span>

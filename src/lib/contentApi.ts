@@ -585,6 +585,7 @@ export interface ApiKhazanaItem {
   type?: string;
   url?: string;
   subject?: string;
+  chapter?: string;
   description?: string;
   raw?: any;
 }
@@ -593,12 +594,16 @@ export interface ApiKhazanaItem {
 function normalizeKhazanaItem(item: any, index: number): ApiKhazanaItem {
   const d = item && typeof item === "object" ? item : { title: String(item ?? `Material ${index + 1}`) };
   return {
-    id: String(d._id ?? d.id ?? d.materialId ?? d.material_id ?? `khazana-${index}`),
-    title: String(d.title ?? d.name ?? d.subject ?? d.materialName ?? d.material_name ?? `Material ${index + 1}`),
-    type: String(d.type ?? d.contentType ?? d.content_type ?? d.materialType ?? d.fileType ?? "").toLowerCase(),
-    url: d.url ?? d.downloadUrl ?? d.download_url ?? d.fileUrl ?? d.file_url ?? d.pdfUrl ?? d.pdf_url ?? undefined,
+    id: String(d._id ?? d.id ?? d.materialId ?? d.material_id ?? d.scheduleId ?? `khazana-${index}`),
+    title: String(
+      d.title ?? d.name ?? d.topic ?? d.materialName ?? d.material_name ??
+      d.chapter ?? d.subject ?? `Material ${index + 1}`
+    ),
+    type: String(d.type ?? d.contentType ?? d.content_type ?? d.materialType ?? d.fileType ?? d.lectureType ?? "").toLowerCase(),
+    url: d.url ?? d.downloadUrl ?? d.download_url ?? d.fileUrl ?? d.file_url ?? d.pdfUrl ?? d.pdf_url ?? d.videoUrl ?? d.video_url ?? d.resourceUrl ?? d.resource_url ?? undefined,
     subject: d.subject ?? d.subjectName ?? d.subject_name ?? undefined,
-    description: d.description ?? d.desc ?? d.notes ?? undefined,
+    chapter: d.chapter ?? d.chapterName ?? d.chapter_name ?? d.topic ?? d.topicName ?? undefined,
+    description: d.description ?? d.desc ?? d.notes ?? d.summary ?? undefined,
     raw: d,
   };
 }
