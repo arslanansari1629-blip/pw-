@@ -218,6 +218,43 @@ async function aryavidyaTopicLectures(batchId: string, subjectId: string, topicI
 }
 
 // ===========================================================================
+// AryaVidya khazana (study materials / resources) proxy
+// ===========================================================================
+
+/**
+ * Fetch khazana (study materials) for a batch via the XOR gateway.
+ * Tries multiple known endpoint patterns; returns whatever works.
+ * Never throws — returns empty array if all patterns fail, so the UI
+ * shows "No materials available" instead of an error.
+ */
+async function aryavidyaKhazana(batchId: string): Promise<Response> {
+  const patterns = [
+    `/v3/batches/${batchId}/khazana`,
+    `/v1/batches/${batchId}/khazana`,
+    `/batch-service/v3/batch-khazana/${batchId}`,
+    `/v3/batches/${batchId}/materials`,
+    `/v1/batches/${batchId}/materials`,
+    `/batch-service/v3/batch-materials/${batchId}`,
+    `/v3/batches/${batchId}/resources`,
+    `/v1/batches/${batchId}/resources`,
+  ];
+
+  for (const pattern of patterns) {
+    try {
+      const data = await aryavidyaGatewayGet(pattern);
+      if (data && (Array.isArray(data) ? data.length > 0 : Object.keys(data).length > 0)) {
+        return corsResponse(200, JSON.stringify({ khazana: data, source: pattern, total: Array.isArray(data) ? data.length : Object.keys(data).length }));
+      }
+    } catch {
+      // Try next pattern
+    }
+  }
+
+  // All patterns failed — return empty, never error.
+  return corsResponse(200, JSON.stringify({ khazana: [], total: 0, source: null }));
+}
+
+// ===========================================================================
 // AryaVidya video resolution chain (challenge → PoW → POST → AES decrypt)
 // ===========================================================================
 
@@ -648,6 +685,13 @@ export default {
     if (url.pathname.startsWith("/api/aryavidya/batch/")) {
       const batchId = url.pathname.split("/").pop()!;
       return await aryavidyaBatchDetails(batchId);
+    }
+
+    // --- AryaVidya khazana proxy ----------------------------------------
+    if (url.pathname.startsWith("/api/aryavidya/khazana/")) {
+      const batchId = url.pathname.split("/").pop()!;
+      try { return await aryavidyaKhazana(batchId); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "aryavidya_khazana_failed", message: err?.message ?? "Khazana fetch failed" })); }
     }
     if (url.pathname.startsWith("/api/aryavidya/subject/")) {
       // /api/aryavidya/subject/{batchId}/{subjectId}/topics

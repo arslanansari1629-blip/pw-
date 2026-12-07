@@ -576,6 +576,50 @@ export async function fetchTopicLectures(
 }
 
 // ---------------------------------------------------------------------------
+// AryaVidya khazana (study materials)
+// ---------------------------------------------------------------------------
+
+export interface ApiKhazanaItem {
+  id: string;
+  title: string;
+  type?: string;
+  url?: string;
+  subject?: string;
+  description?: string;
+  raw?: any;
+}
+
+/** Normalize a khazana item from various possible response shapes. */
+function normalizeKhazanaItem(item: any, index: number): ApiKhazanaItem {
+  const d = item && typeof item === "object" ? item : { title: String(item ?? `Material ${index + 1}`) };
+  return {
+    id: String(d._id ?? d.id ?? d.materialId ?? d.material_id ?? `khazana-${index}`),
+    title: String(d.title ?? d.name ?? d.subject ?? d.materialName ?? d.material_name ?? `Material ${index + 1}`),
+    type: String(d.type ?? d.contentType ?? d.content_type ?? d.materialType ?? d.fileType ?? "").toLowerCase(),
+    url: d.url ?? d.downloadUrl ?? d.download_url ?? d.fileUrl ?? d.file_url ?? d.pdfUrl ?? d.pdf_url ?? undefined,
+    subject: d.subject ?? d.subjectName ?? d.subject_name ?? undefined,
+    description: d.description ?? d.desc ?? d.notes ?? undefined,
+    raw: d,
+  };
+}
+
+/**
+ * Fetch khazana (study materials) for a batch from the AryaVidya proxy.
+ * Returns an empty array on any failure — never throws, so the UI can
+ * always render the khazana tab without errors.
+ */
+export async function fetchAryaVidyaKhazana(batchId: string): Promise<ApiKhazanaItem[]> {
+  if (!getLiveEnabled()) return [];
+  try {
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/khazana/${batchId}`, 8000);
+    if (!raw || !Array.isArray(raw.khazana) || raw.khazana.length === 0) return [];
+    return raw.khazana.map((item: any, i: number) => normalizeKhazanaItem(item, i));
+  } catch {
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
 // AryaVidya video resolve
 // ---------------------------------------------------------------------------
 

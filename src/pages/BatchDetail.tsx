@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getBatchLive, type Batch } from "../data/catalog";
+import { fetchAryaVidyaKhazana, type ApiKhazanaItem } from "../lib/contentApi";
 import { StarRating } from "../components/StarRating";
-import { PlayIcon } from "../components/Icons";
+import { PlayIcon, FileIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -12,6 +13,7 @@ const TYPE_LABEL: Record<string, string> = {
 };
 
 type LoadState = "loading" | "ready" | "error";
+type Tab = "subjects" | "khazana";
 
 export function BatchDetail() {
   const { id = "" } = useParams();
@@ -19,13 +21,19 @@ export function BatchDetail() {
   const [state, setState] = useState<LoadState>("loading");
   const [errorMsg, setErrorMsg] = useState("");
   const [subjectId, setSubjectId] = useState("");
+  const [tab, setTab] = useState<Tab>("subjects");
+  const [khazana, setKhazana] = useState<ApiKhazanaItem[]>([]);
+  const [khazanaLoading, setKhazanaLoading] = useState(false);
 
+  // Fetch batch content on mount / when id changes.
   useEffect(() => {
     let cancelled = false;
     setState("loading");
     setBatch(null);
     setSubjectId("");
     setErrorMsg("");
+    setKhazana([]);
+    setTab("subjects");
 
     getBatchLive(id)
       .then((b) => {
@@ -44,6 +52,27 @@ export function BatchDetail() {
       cancelled = true;
     };
   }, [id]);
+
+  // Fetch khazana when tab is opened or batch changes.
+  useEffect(() => {
+    if (tab !== "khazana" || !id || !batch) return;
+    if (khazana.length > 0) return;
+    let cancelled = false;
+    setKhazanaLoading(true);
+    fetchAryaVidyaKhazana(id)
+      .then((items) => {
+        if (!cancelled) setKhazana(items);
+      })
+      .catch(() => {
+        if (!cancelled) setKhazana([]);
+      })
+      .finally(() => {
+        if (!cancelled) setKhazanaLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, id, batch, khazana.length]);
 
   const subject = useMemo(
     () => batch?.subjects.find((s) => s.id === subjectId) ?? batch?.subjects[0],
@@ -109,71 +138,150 @@ export function BatchDetail() {
           </div>
         </div>
 
-        {/* Subject tabs */}
-        <div className="av-tabs">
-          {batch.subjects.map((s) => {
-            const count = s.chapters.reduce((a, c) => a + c.lectures.length, 0);
-            return (
-              <button
-                key={s.id}
-                className={"av-tab" + (s.id === subject?.id ? " active" : "")}
-                onClick={() => setSubjectId(s.id)}
-              >
-                <span className="av-tab__name">{s.name}</span>
-                <span className="av-tab__count">{count}</span>
-              </button>
-            );
-          })}
+        {/* Tab bar */}
+        <div className="av-tabbar">
+          <button
+            className={"av-tabbar__btn" + (tab === "subjects" ? " active" : "")}
+            onClick={() => setTab("subjects")}
+          >
+            Subjects
+          </button>
+          <button
+            className={"av-tabbar__btn" + (tab === "khazana" ? " active" : "")}
+            onClick={() => setTab("khazana")}
+          >
+            Khazana
+          </button>
         </div>
 
-        {/* Subject content */}
-        {subject && (
+        {/* Subjects tab */}
+        {tab === "subjects" && (
+          <>
+            <div className="av-tabs">
+              {batch.subjects.map((s) => {
+                const count = s.chapters.reduce((a, c) => a + c.lectures.length, 0);
+                return (
+                  <button
+                    key={s.id}
+                    className={"av-tab" + (s.id === subject?.id ? " active" : "")}
+                    onClick={() => setSubjectId(s.id)}
+                  >
+                    <span className="av-tab__name">{s.name}</span>
+                    <span className="av-tab__count">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {subject && (
+              <div className="av-content">
+                <div className="av-content__head">
+                  <h2 className="av-content__title">{subject.name}</h2>
+                  <span className="av-content__count">
+                    {subject.chapters.length} chapters ·{" "}
+                    {subject.chapters.reduce((a, c) => a + c.lectures.length, 0)} lectures
+                  </span>
+                </div>
+
+                {subject.chapters.map((ch, idx) => (
+                  <div className="av-chapter" key={ch.id}>
+                    <div className="av-chapter__head">
+                      <span className="av-chapter__num">{idx + 1}</span>
+                      <span className="av-chapter__name">{ch.name}</span>
+                      <span className="av-chapter__cnt">{ch.lectures.length} lectures</span>
+                    </div>
+                    <div className="av-chapter__body">
+                      {ch.lectures.map((lec, leidx) => (
+                        <Link
+                          to={`/watch/${batch.id}/${lec.id}`}
+                          className="av-lecture"
+                          key={lec.id}
+                        >
+                          <span className="av-lecture__play">
+                            <PlayIcon size={16} />
+                          </span>
+                          <span className="av-lecture__main">
+                            <span className="av-lecture__title">
+                              {lec.done ? "✅ " : ""}
+                              {lec.title}
+                            </span>
+                            <span className="av-lecture__meta">
+                              {lec.duration || `Lecture ${leidx + 1}`}
+                            </span>
+                          </span>
+                          <span className={"av-lecture__type av-lecture__type--" + lec.type}>
+                            {TYPE_LABEL[lec.type] ?? "Video"}
+                          </span>
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                {subject.chapters.length === 0 && (
+                  <div className="av-empty">No chapters available for this subject.</div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Khazana tab */}
+        {tab === "khazana" && (
           <div className="av-content">
             <div className="av-content__head">
-              <h2 className="av-content__title">{subject.name}</h2>
+              <h2 className="av-content__title">Khazana · Study Materials</h2>
               <span className="av-content__count">
-                {subject.chapters.length} chapters ·{" "}
-                {subject.chapters.reduce((a, c) => a + c.lectures.length, 0)} lectures
+                {khazana.length} materials
               </span>
             </div>
 
-            {subject.chapters.map((ch, idx) => (
-              <div className="av-chapter" key={ch.id}>
-                <div className="av-chapter__head">
-                  <span className="av-chapter__num">{idx + 1}</span>
-                  <span className="av-chapter__name">{ch.name}</span>
-                  <span className="av-chapter__cnt">{ch.lectures.length} lectures</span>
-                </div>
-                <div className="av-chapter__body">
-                  {ch.lectures.map((lec, leidx) => (
-                    <Link
-                      to={`/watch/${batch.id}/${lec.id}`}
-                      className="av-lecture"
-                      key={lec.id}
-                    >
-                      <span className="av-lecture__play">
-                        <PlayIcon size={16} />
-                      </span>
-                      <span className="av-lecture__main">
-                        <span className="av-lecture__title">
-                          {lec.done ? "✅ " : ""}
-                          {lec.title}
-                        </span>
-                        <span className="av-lecture__meta">
-                          {lec.duration || `Lecture ${leidx + 1}`}
-                        </span>
-                      </span>
-                      <span className={"av-lecture__type av-lecture__type--" + lec.type}>
-                        {TYPE_LABEL[lec.type] ?? "Video"}
-                      </span>
-                    </Link>
-                  ))}
-                </div>
+            {khazanaLoading && (
+              <div className="av-loader av-loader--inline">
+                <div className="av-spinner" />
+                <p>Loading study materials…</p>
               </div>
-            ))}
+            )}
 
-            {subject.chapters.length === 0 && (
-              <div className="av-empty">No chapters available for this subject.</div>
+            {!khazanaLoading && khazana.length === 0 && (
+              <div className="av-khazana-empty">
+                <FileIcon size={48} />
+                <p className="av-khazana-empty__title">No study materials available</p>
+                <p className="av-khazana-empty__msg">
+                  Khazana materials haven't been published for this batch yet. Check back later.
+                </p>
+              </div>
+            )}
+
+            {!khazanaLoading && khazana.length > 0 && (
+              <div className="av-khazana-grid">
+                {khazana.map((item) => (
+                  <div className="av-khazana-card" key={item.id}>
+                    <div className="av-khazana-card__icon">
+                      <FileIcon size={24} />
+                    </div>
+                    <div className="av-khazana-card__body">
+                      <span className="av-khazana-card__title">{item.title}</span>
+                      {item.subject && (
+                        <span className="av-khazana-card__subject">{item.subject}</span>
+                      )}
+                      {item.type && (
+                        <span className="av-khazana-card__type">{item.type}</span>
+                      )}
+                      {item.url && (
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="av-khazana-card__link"
+                        >
+                          Open material ↗
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}

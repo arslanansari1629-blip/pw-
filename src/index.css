@@ -1206,6 +1206,136 @@ img {
   font-size: 14px;
 }
 
+/* Tab bar */
+.av-tabbar {
+  display: flex;
+  gap: 4px;
+  border-bottom: 2px solid #e2e8f0;
+  margin-bottom: 20px;
+}
+.av-tabbar__btn {
+  padding: 12px 22px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-weight: 700;
+  font-size: 15px;
+  cursor: pointer;
+  position: relative;
+  transition: color 0.2s ease;
+}
+.av-tabbar__btn:hover {
+  color: #0f172a;
+}
+.av-tabbar__btn.active {
+  color: #2563eb;
+}
+.av-tabbar__btn.active::after {
+  content: "";
+  position: absolute;
+  bottom: -2px;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: #2563eb;
+  border-radius: 3px 3px 0 0;
+}
+
+/* Khazana */
+.av-loader--inline {
+  padding: 40px 0;
+}
+.av-khazana-empty {
+  text-align: center;
+  padding: 60px 20px;
+  color: #94a3b8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.av-khazana-empty__title {
+  font-weight: 700;
+  font-size: 16px;
+  color: #475569;
+  margin: 0;
+}
+.av-khazana-empty__msg {
+  font-size: 13.5px;
+  margin: 0;
+  max-width: 400px;
+}
+.av-khazana-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+.av-khazana-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.av-khazana-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+}
+.av-khazana-card__icon {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: #2563eb;
+  display: grid;
+  place-items: center;
+}
+.av-khazana-card__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.av-khazana-card__title {
+  font-weight: 700;
+  font-size: 14px;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.av-khazana-card__subject {
+  font-size: 12px;
+  color: #64748b;
+  font-weight: 600;
+}
+.av-khazana-card__type {
+  font-size: 11px;
+  font-weight: 700;
+  color: #2563eb;
+  background: #eff6ff;
+  padding: 2px 8px;
+  border-radius: 6px;
+  align-self: flex-start;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.av-khazana-card__link {
+  font-size: 13px;
+  font-weight: 700;
+  color: #2563eb;
+  text-decoration: none;
+  margin-top: 4px;
+}
+.av-khazana-card__link:hover {
+  text-decoration: underline;
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 920px) {
   .auth {
