@@ -15,7 +15,7 @@ const TYPE_LABEL: Record<string, string> = {
 type LoadState = "loading" | "ready" | "error";
 type Tab = "subjects" | "khazana";
 type SearchType = "lectures" | "dpp" | "notes";
-type ContentTab = "chapters" | "extra" | "material";
+type ContentTab = "chapters" | "extra" | "material" | "notes";
 
 // Subject icon mapping — returns a colored gradient + emoji-style label
 function getSubjectStyle(name: string): { gradient: string; abbr: string } {
@@ -284,6 +284,12 @@ export function BatchDetail() {
                   >
                     Study Material
                   </button>
+                  <button
+                    className={"av-subtab" + (contentTab === "notes" ? " active" : "")}
+                    onClick={() => setContentTab("notes")}
+                  >
+                    Notes
+                  </button>
                 </div>
 
                 {contentTab === "chapters" && (
@@ -382,6 +388,10 @@ export function BatchDetail() {
 
                 {contentTab === "material" && (
                   <StudyMaterialView batch={batch} subject={subject} khazana={khazana} khazanaLoading={khazanaLoading} />
+                )}
+
+                {contentTab === "notes" && (
+                  <NotesView batch={batch} subject={subject} khazana={khazana} khazanaLoading={khazanaLoading} />
                 )}
               </div>
             )}
@@ -610,6 +620,137 @@ function StudyMaterialView({
         <div className="av-loader av-loader--inline">
           <div className="av-spinner" />
           <p>Loading study materials…</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- Notes view ----
+
+function NotesView({
+  batch,
+  subject,
+  khazana,
+  khazanaLoading,
+}: {
+  batch: Batch;
+  subject: NonNullable<Batch["subjects"][number]>;
+  khazana: ApiKhazanaItem[];
+  khazanaLoading: boolean;
+}) {
+  // Collect all notes from chapters, grouped by chapter
+  const chapterNotes = subject.chapters
+    .map((ch) => {
+      const notes = ch.lectures.filter((l) => l.type === "notes");
+      return { chapter: ch, notes };
+    })
+    .filter((cn) => cn.notes.length > 0);
+
+  // Also collect khazana items that look like notes
+  const khazanaNotes = khazana.filter((k) => {
+    const t = (k.type ?? "").toLowerCase();
+    return t.includes("note") || t.includes("pdf") || t === "";
+  });
+
+  const hasContent = chapterNotes.length > 0 || khazanaNotes.length > 0;
+
+  if (!hasContent) {
+    return (
+      <div className="av-khazana-empty">
+        <FileIcon size={48} />
+        <p className="av-khazana-empty__title">No notes available</p>
+        <p className="av-khazana-empty__msg">
+          Notes haven't been published for {subject.name} yet. Check back later.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="av-material-list">
+      {/* Chapter notes */}
+      {chapterNotes.length > 0 && (
+        <>
+          <h3 className="av-material-section__title">Chapter Notes</h3>
+          {chapterNotes.map((cn) => (
+            <div className="av-topic-card" key={cn.chapter.id}>
+              <div className="av-topic-card__head">
+                <span className="av-topic-card__name">{cn.chapter.name}</span>
+              </div>
+              <div className="av-topic-card__body">
+                {cn.notes.map((note) => (
+                  <Link
+                    to={`/watch/${batch.id}/${note.id}`}
+                    className="av-lecture"
+                    key={note.id}
+                  >
+                    <span className="av-lecture__play">
+                      <FileIcon size={16} />
+                    </span>
+                    <span className="av-lecture__main">
+                      <span className="av-lecture__title">
+                        {note.done ? "✅ " : ""}
+                        {note.title}
+                      </span>
+                      <span className="av-lecture__meta">
+                        Note · {note.duration || `Note ${cn.notes.indexOf(note) + 1}`}
+                      </span>
+                    </span>
+                    <span className="av-lecture__type av-lecture__type--notes">
+                      Notes
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+
+      {/* Khazana notes */}
+      {khazanaNotes.length > 0 && (
+        <>
+          <h3 className="av-material-section__title">Khazana Notes</h3>
+          <div className="av-khazana-grid">
+            {khazanaNotes.map((item) => (
+              <div className="av-khazana-card" key={item.id}>
+                <div className="av-khazana-card__icon">
+                  <FileIcon size={24} />
+                </div>
+                <div className="av-khazana-card__body">
+                  <span className="av-khazana-card__title">{item.title}</span>
+                  {(item.subject || item.chapter || item.topic) && (
+                    <span className="av-khazana-card__subject">
+                      {item.subject && <>{item.subject}</>}
+                      {item.chapter && (item.subject ? " · " : "")}{item.chapter}
+                      {item.topic && (item.chapter ? " · " : "")}{item.topic}
+                    </span>
+                  )}
+                  {item.type && (
+                    <span className="av-khazana-card__type">{item.type}</span>
+                  )}
+                  {item.url && (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="av-khazana-card__link"
+                    >
+                      Open note ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {khazanaLoading && khazanaNotes.length === 0 && chapterNotes.length === 0 && (
+        <div className="av-loader av-loader--inline">
+          <div className="av-spinner" />
+          <p>Loading notes…</p>
         </div>
       )}
     </div>
