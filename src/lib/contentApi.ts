@@ -586,6 +586,7 @@ export interface ApiKhazanaItem {
   url?: string;
   subject?: string;
   chapter?: string;
+  topic?: string;
   description?: string;
   raw?: any;
 }
@@ -602,7 +603,8 @@ function normalizeKhazanaItem(item: any, index: number): ApiKhazanaItem {
     type: String(d.type ?? d.contentType ?? d.content_type ?? d.materialType ?? d.fileType ?? d.lectureType ?? "").toLowerCase(),
     url: d.url ?? d.downloadUrl ?? d.download_url ?? d.fileUrl ?? d.file_url ?? d.pdfUrl ?? d.pdf_url ?? d.videoUrl ?? d.video_url ?? d.resourceUrl ?? d.resource_url ?? undefined,
     subject: d.subject ?? d.subjectName ?? d.subject_name ?? undefined,
-    chapter: d.chapter ?? d.chapterName ?? d.chapter_name ?? d.topic ?? d.topicName ?? undefined,
+    chapter: d.chapter ?? d.chapterName ?? d.chapter_name ?? undefined,
+    topic: d.topic ?? d.topicName ?? d.topic_name ?? undefined,
     description: d.description ?? d.desc ?? d.notes ?? d.summary ?? undefined,
     raw: d,
   };
