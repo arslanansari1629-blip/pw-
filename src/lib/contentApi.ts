@@ -314,10 +314,11 @@ export async function fetchAryaVidyaBatchContent(
 ): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // Use the ultra-advanced unified content endpoint that walks the
-  // FULL tree (batch → subjects → topics → lectures) in one optimized call.
+  // Use the PW full content endpoint that fetches ALL content using the
+  // PW API (batch details from PenPencil, topics from PenPencil,
+  // lecture items from the PW website proxy which handles authentication).
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/full/${batchId}`, 15000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-full/${batchId}`, 30000);
     if (!raw || isEmptyResponse(raw)) return null;
 
     // The worker returns { subjects, topics, lectures, totalSubjects, ... }

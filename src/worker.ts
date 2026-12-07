@@ -374,6 +374,169 @@ async function aryavidyaFullContent(batchId: string): Promise<Response> {
 }
 
 /**
+ * Ultra-advanced PW full content fetcher.
+ * Uses the PW API to fetch ALL content for a batch:
+ *   1. Batch details from PenPencil → subjects
+ *   2. Topics per subject from PenPencil → topics
+ *   3. Lecture items per topic from PW website proxy → lectures
+ *
+ * This is the REAL PW content — lectures with video URLs, notes with
+ * PDF attachments, DPP PDFs, DPP quizzes, and DPP videos.
+ */
+async function pwFullContent(batchId: string): Promise<Response> {
+  const MAX_CONCURRENCY = 5;
+  const PW_PROXY = "https://nexuslearnings.ai.studio/api/pw/radha";
+  const PP = "https://api.penpencil.co";
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+    "Accept": "application/json",
+    "Referer": "https://nexuslearnings.ai.studio/pw/",
+  };
+
+  async function mapLimit<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = [];
+    for (let i = 0; i < arr.length; i += limit) {
+      const batch = arr.slice(i, i + limit);
+      results.push(...await Promise.all(batch.map(fn)));
+    }
+    return results;
+  }
+
+  function extractItems(json: any): any[] {
+    if (!json) return [];
+    if (Array.isArray(json)) return json;
+    const data = json.data;
+    if (Array.isArray(data)) return data;
+    if (data) {
+      if (Array.isArray(data.list)) return data.list;
+      if (Array.isArray(data.contents)) return data.contents;
+      if (Array.isArray(data.topics)) return data.topics;
+      if (Array.isArray(data.schedules)) return data.schedules;
+      if (Array.isArray(data.lectures)) return data.lectures;
+      if (Array.isArray(data.items)) return data.items;
+      if (Array.isArray(data.tests)) return data.tests;
+      if (Array.isArray(data.data)) return data.data;
+    }
+    return [];
+  }
+
+  // Fetch content items for a topic from the PW proxy
+  async function fetchTopicItems(subjectId: string, contentType: string, topicId: string): Promise<any[]> {
+    const path = `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=${contentType}&tag=${topicId}`;
+    try {
+      const res = await fetch(PW_PROXY + path, { headers, redirect: "follow" });
+      if (!res.ok) return [];
+      const text = await res.text();
+      const json = JSON.parse(text);
+      return extractItems(json);
+    } catch { return []; }
+  }
+
+  // Fetch DPP quiz for a topic
+  async function fetchDppQuiz(subjectId: string, topicId: string): Promise<any[]> {
+    const path = `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1`;
+    try {
+      const res = await fetch(PW_PROXY + path, { headers, redirect: "follow" });
+      if (!res.ok) return [];
+      const text = await res.text();
+      const json = JSON.parse(text);
+      return extractItems(json);
+    } catch { return []; }
+  }
+
+  // Step 1: Fetch batch details from PenPencil
+  let subjects: any[] = [];
+  let batchName = "";
+  try {
+    const res = await fetch(`${PP}/v3/batches/${batchId}/details`, { headers, redirect: "follow" });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.data?.subjects) {
+        subjects = json.data.subjects.filter((s: any) => s.subject !== "Notices");
+        batchName = json.data.name ?? "";
+      }
+    }
+  } catch {}
+
+  const report: any = {
+    batchId,
+    batchName,
+    subjects: [],
+    topics: {},
+    lectures: {},
+    totalSubjects: subjects.length,
+    totalTopics: 0,
+    totalLectures: 0,
+  };
+
+  // Step 2: For each subject, fetch topics and lecture items
+  await mapLimit(subjects, MAX_CONCURRENCY, async (subject) => {
+    const sid = subject._id || subject.id;
+    if (!sid) return;
+
+    // Fetch topics for this subject from PenPencil
+    let topics: any[] = [];
+    try {
+      const res = await fetch(`${PP}/v1/batches/${batchId}/subject/${sid}/topics?page=1&limit=50`, { headers, redirect: "follow" });
+      if (res.ok) {
+        const json = await res.json();
+        topics = json.data ?? json.topics ?? [];
+      }
+    } catch {}
+
+    // Filter out material-only topics (Handwritten Notes, Practice Sheet) — keep chapters
+    // But keep all topics so we can show notes/materials too
+    report.topics[sid] = topics.map((t: any, idx: number) => ({
+      _id: t._id || t.id,
+      name: t.name,
+      type: t.type,
+      displayOrder: t.displayOrder ?? idx + 1,
+      videos: t.videos ?? 0,
+      exercises: t.exercises ?? 0,
+      notes: t.notes ?? 0,
+      slug: t.slug,
+    }));
+
+    // Step 3: For each topic, fetch lecture items from PW proxy
+    const lecturesForSubject: any[] = [];
+    await mapLimit(topics, MAX_CONCURRENCY, async (topic) => {
+      const tid = topic._id || topic.id;
+      const tName = topic.name;
+      if (!tid) return;
+
+      const lectures = await fetchTopicItems(sid, "videos", tid);
+      const notes = await fetchTopicItems(sid, "notes", tid);
+      const dppPdfs = await fetchTopicItems(sid, "DppNotes", tid);
+      const dppVideos = await fetchTopicItems(sid, "DppVideos", tid);
+      const dppQuiz = await fetchDppQuiz(sid, tid);
+
+      // Flatten all items into lectures list
+      const allItems = [
+        ...lectures.map((l: any) => ({ ...l, _topicId: tid, _topicName: tName, _contentType: "lecture" })),
+        ...notes.map((n: any) => ({ ...n, _topicId: tid, _topicName: tName, _contentType: "note" })),
+        ...dppPdfs.map((d: any) => ({ ...d, _topicId: tid, _topicName: tName, _contentType: "dpp_pdf" })),
+        ...dppVideos.map((v: any) => ({ ...v, _topicId: tid, _topicName: tName, _contentType: "dpp_video" })),
+        ...dppQuiz.map((q: any) => ({ ...q, _topicId: tid, _topicName: tName, _contentType: "dpp_quiz" })),
+      ];
+
+      if (allItems.length > 0) {
+        lecturesForSubject.push(...allItems);
+      }
+    });
+
+    if (lecturesForSubject.length > 0) {
+      report.lectures[sid] = lecturesForSubject;
+    }
+  });
+
+  // Count totals
+  report.totalTopics = (Object.values(report.topics) as any[]).reduce((sum: number, ts: any[]) => sum + (ts?.length ?? 0), 0);
+  report.totalLectures = (Object.values(report.lectures) as any[]).reduce((sum: number, ls: any[]) => sum + (ls?.length ?? 0), 0);
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
+/**
  * Ultra-advanced catch-all gateway proxy.
  * Forward ANY /api/aryavidya/gw/* path to the AryaVidya XOR gateway.
  * The path after /gw/ is the actual AryaVidya API path.
@@ -2159,6 +2322,13 @@ export default {
         catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_fetch_topic_failed", message: err?.message ?? "failed" })); }
       }
       return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-fetch-topic/{batchId}/{subjectId}/{topicId}" }));
+    }
+
+    // --- PW full content: fetch ALL content for a batch using PW API ---
+    if (url.pathname.startsWith("/api/aryavidya/_pw-full/")) {
+      const bid = url.pathname.split("/").pop()!;
+      try { return await pwFullContent(bid); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_full_content_failed", message: err?.message ?? "failed" })); }
     }
 
     // --- PW topic content diagnostic: test each endpoint URL individually ---
