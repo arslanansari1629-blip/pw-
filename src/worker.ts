@@ -224,23 +224,38 @@ async function aryavidyaTopicLectures(batchId: string, subjectId: string, topicI
 /**
  * Fetch khazana (study materials) for a batch via the XOR gateway.
  * Walks the full khazana tree: batch → subject → chapter → topic → materials.
- *   URL: /batch/{B}/khazana/subject/{S}/chapter/{C}/{slug}/topic/{T}/{slug}
  *
- * At each level, tries multiple endpoint patterns to discover the correct one.
- * All subjects/chapters/topics are fetched in parallel for speed.
+ * Based on the SPA route structure discovered from the obfuscated JS:
+ *   /batch/{B}/khazana                     → root (subjects with khazana)
+ *   /batch/{B}/khazana/subject/{S}/...     → subject khazana
+ *   /batch/{B}/khazana/subject/{S}/chapter/{C}/{slug}     → chapter khazana
+ *   /batch/{B}/khazana/subject/{S}/chapter/{C}/{slug}/topic/{T}/{slug} → topic materials
+ *
+ * Uses a concurrency limiter to stay within Worker resource limits.
  * Never throws — returns empty array if all patterns fail.
  */
 async function aryavidyaKhazana(batchId: string): Promise<Response> {
   const items: any[] = [];
 
-  // Helper: try patterns, return first array result (or extracted array).
+  // Limit parallel gateway calls to avoid exceeding Worker limits
+  const MAX_CONCURRENCY = 5;
+  async function mapLimit<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = [];
+    for (let i = 0; i < arr.length; i += limit) {
+      const batch = arr.slice(i, i + limit);
+      const batchResults = await Promise.all(batch.map(fn));
+      results.push(...batchResults);
+    }
+    return results;
+  }
+
+  // Helper: try patterns, return first non-empty array result
   async function tryPatterns(patterns: string[]): Promise<any[]> {
     for (const pattern of patterns) {
       try {
         const data = await aryavidyaGatewayGet(pattern);
-        if (Array.isArray(data)) {
-          if (data.length > 0) return data;
-        } else if (data && typeof data === "object") {
+        if (Array.isArray(data) && data.length > 0) return data;
+        if (data && typeof data === "object") {
           const arr = data.materials ?? data.items ?? data.list ?? data.contents
             ?? data.data ?? data.topics ?? data.chapters ?? data.subjects ?? [];
           if (Array.isArray(arr) && arr.length > 0) return arr;
@@ -259,174 +274,136 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
     `/batch-service/v3/batch-khazana/${batchId}`,
   ]);
 
-  // --- Step 2: For each subject, fetch chapters ---
-  await Promise.all(
-    khazanaSubjects.map(async (s) => {
-      const sid = s._id ?? s.id ?? s.subjectId ?? s.subject_id;
-      const sName = s.subject ?? s.name ?? s.subjectName ?? s.title ?? "";
-      if (!sid) return;
+  // --- Step 2: For each subject, fetch chapters, then topics, then materials ---
+  await mapLimit(khazanaSubjects, MAX_CONCURRENCY, async (s) => {
+    const sid = s._id ?? s.id ?? s.subjectId ?? s.subject_id;
+    const sName = s.subject ?? s.name ?? s.subjectName ?? s.title ?? "";
+    if (!sid) return;
 
-      // Try subject-level khazana (direct materials)
-      const directMaterials = await tryPatterns([
-        `/v1/batches/${batchId}/subject/${sid}/khazana`,
-        `/v3/batches/${batchId}/subject/${sid}/khazana`,
-        `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}`,
+    // Try subject-level khazana (direct materials)
+    const directMaterials = await tryPatterns([
+      `/v1/batches/${batchId}/subject/${sid}/khazana`,
+      `/v3/batches/${batchId}/subject/${sid}/khazana`,
+      `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}`,
+    ]);
+    if (directMaterials.length > 0) {
+      for (const item of directMaterials) {
+        items.push({ ...item, subject: sName, subject_id: sid });
+      }
+      return; // got materials directly, skip deeper
+    }
+
+    // Fetch khazana chapters for this subject
+    const chapters = await tryPatterns([
+      `/v1/batches/${batchId}/subject/${sid}/khazana/chapters`,
+      `/v3/batches/${batchId}/subject/${sid}/khazana/chapters`,
+      `/v1/batches/${batchId}/subject/${sid}/khazana/topics`,
+      `/v3/batches/${batchId}/subject/${sid}/khazana/topics`,
+      `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapters`,
+      `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/topics`,
+    ]);
+
+    // Fallback: use regular topics as chapters
+    const regularTopics = await tryPatterns([
+      `/v1/batches/${batchId}/subject/${sid}/topics?page=1&limit=50`,
+    ]);
+    const allChapters = chapters.length > 0 ? chapters : regularTopics;
+
+    // --- Step 3: For each chapter, fetch topics and materials ---
+    await mapLimit(allChapters, MAX_CONCURRENCY, async (ch) => {
+      const cid = ch._id ?? ch.id ?? ch.topicId ?? ch.topic_id ?? ch.chapterId;
+      const cName = ch.name ?? ch.topic ?? ch.title ?? ch.chapter ?? "";
+      if (!cid) return;
+
+      // Try chapter-level materials directly
+      const chapterMaterials = await tryPatterns([
+        `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana/materials`,
+        `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana/materials`,
+        `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/materials`,
+        `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/materials`,
+        `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana`,
+        `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana`,
+        `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}/materials`,
       ]);
-      if (directMaterials.length > 0) {
-        for (const item of directMaterials) {
-          items.push({ ...item, subject: sName, subject_id: sid });
+
+      if (chapterMaterials.length > 0) {
+        for (const item of chapterMaterials) {
+          items.push({ ...item, subject: sName, subject_id: sid, chapter: cName, chapter_id: cid });
         }
-        return; // got materials directly, skip deeper
       }
 
-      // Fetch khazana chapters for this subject
-      const chapters = await tryPatterns([
-        `/v1/batches/${batchId}/subject/${sid}/khazana/chapters`,
-        `/v3/batches/${batchId}/subject/${sid}/khazana/chapters`,
-        `/v1/batches/${batchId}/subject/${sid}/khazana/topics`,
-        `/v3/batches/${batchId}/subject/${sid}/khazana/topics`,
-        `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapters`,
-        `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/topics`,
+      // Try chapter-level khazana topics
+      const chapterTopics = await tryPatterns([
+        `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana/topics`,
+        `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana/topics`,
+        `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}/topics`,
       ]);
 
-      // Also try regular topics as fallback chapters
-      const regularTopics = await tryPatterns([
-        `/v1/batches/${batchId}/subject/${sid}/topics?page=1&limit=50`,
-      ]);
-      const allChapters = chapters.length > 0 ? chapters : regularTopics;
+      // --- Step 4: For each khazana topic, fetch materials ---
+      await mapLimit(chapterTopics, MAX_CONCURRENCY, async (t) => {
+        const tid = t._id ?? t.id ?? t.topicId ?? t.topic_id;
+        const tName = t.name ?? t.topic ?? t.title ?? "";
+        if (!tid) return;
 
-      // --- Step 3: For each chapter, fetch topics ---
-      await Promise.all(
-        allChapters.map(async (ch) => {
-          const cid = ch._id ?? ch.id ?? ch.topicId ?? ch.topic_id ?? ch.chapterId;
-          const cName = ch.name ?? ch.topic ?? ch.title ?? ch.chapter ?? "";
-          if (!cid) return;
+        const materials = await tryPatterns([
+          `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/materials`,
+          `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/materials`,
+          `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/khazana`,
+          `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/khazana`,
+          `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/materials`,
+          `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}`,
+          `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}`,
+        ]);
 
-          // Try chapter-level khazana topics
-          const chapterTopics = await tryPatterns([
-            `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana/topics`,
-            `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana/topics`,
-            `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana/materials`,
-            `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana/materials`,
-            `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}`,
-            `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}/materials`,
-            `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}/topics`,
-          ]);
-
-          // Also try chapter materials directly
-          const chapterMaterials = await tryPatterns([
-            `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/materials`,
-            `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/materials`,
-            `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana`,
-            `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/khazana`,
-          ]);
-
-          if (chapterMaterials.length > 0) {
-            for (const item of chapterMaterials) {
-              items.push({ ...item, subject: sName, subject_id: sid, chapter: cName, chapter_id: cid });
-            }
+        if (materials.length > 0) {
+          for (const item of materials) {
+            items.push({
+              ...item,
+              subject: sName,
+              subject_id: sid,
+              chapter: cName,
+              chapter_id: cid,
+              topic: tName,
+              topic_id: tid,
+            });
           }
-
-          // --- Step 4: For each khazana topic, fetch materials ---
-          const topicsToFetch = chapterTopics.length > 0 ? chapterTopics : [];
-          await Promise.all(
-            topicsToFetch.map(async (t) => {
-              const tid = t._id ?? t.id ?? t.topicId ?? t.topic_id;
-              const tName = t.name ?? t.topic ?? t.title ?? "";
-              if (!tid) return;
-
-              const materials = await tryPatterns([
-                `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/materials`,
-                `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/materials`,
-                `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/khazana`,
-                `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/khazana`,
-                `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}`,
-                `/batch-service/v3/batch-khazana/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}/materials`,
-                `/v1/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}`,
-                `/v3/batches/${batchId}/subject/${sid}/chapter/${cid}/topic/${tid}`,
-              ]);
-
-              if (materials.length > 0) {
-                for (const item of materials) {
-                  items.push({
-                    ...item,
-                    subject: sName,
-                    subject_id: sid,
-                    chapter: cName,
-                    chapter_id: cid,
-                    topic: tName,
-                    topic_id: tid,
-                  });
-                }
-              }
-            })
-          );
-        })
-      );
-    })
-  );
+        }
+      });
+    });
+  });
 
   return corsResponse(200, JSON.stringify({ khazana: items, total: items.length }));
 }
 
 /**
- * Discover khazana API endpoints by fetching and deobfuscating the AryaVidya SPA's JS.
- * The JS uses string-table obfuscation (b12mb.Pfheb(865) etc.). This fetches the
- * full script.js, extracts the string array, decodes it with the XOR key, and
- * searches for khazana API endpoint patterns in the decoded output.
+ * Lightweight khazana endpoint discovery.
+ * Fetches the SPA JS, does minimal string search (no heavy deobfuscation),
+ * and returns context around "khazana" occurrences. Stays well within
+ * Worker CPU/memory limits.
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { spaHtml: "", jsBundles: [], khazanaMatches: [], apiPaths: [], khazanaContext: [], decodedApiPaths: [], deobfuscated: [] };
+  const report: any = { jsUrls: [], khazanaContext: [], routePatterns: [] };
 
-  // XOR key from the gateway
-  const XOR_KEY = "fgsbhv235793853rifjb";
-
-  // XOR decode a string using the key (byte-by-byte, repeating key)
-  function xorDecode(str: string, key: string): string {
-    const out: number[] = [];
-    for (let i = 0; i < str.length; i++) {
-      out.push(str.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-    }
-    return String.fromCharCode(...out);
-  }
-
-  // Try to decode a base64+XOR encoded string
-  function tryDecodeBase64Xor(str: string): string | null {
-    try {
-      const decoded = atob(str);
-      // Try XOR with the key
-      try { return xorDecode(decoded, XOR_KEY); } catch { /* */ }
-      return decoded;
-    } catch {
-      try { return xorDecode(str, XOR_KEY); } catch { /* */ }
-      return null;
-    }
-  }
-
-  // Step 1: Fetch the SPA HTML
   try {
+    // Step 1: Fetch the SPA HTML to find the main script.js URL
     const res = await fetch(`${ARYAVIDYA_BASE}/index.php`, {
       headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
       redirect: "follow",
     });
     const html = await res.text();
-    report.spaHtml = html.slice(0, 500);
-    report.spaHtmlLength = html.length;
 
-    // Step 2: Find all JS bundle URLs
-    const scriptRegex = /src\s*=\s*["']([^"']*\.js[^"']*)["']/gi;
-    const scriptUrls: string[] = [];
+    // Find the main app script (stream.aryavidya.cc/assets/js/script.js)
+    const scriptRegex = /src\s*=\s*["']([^"']*script\.js[^"']*)["']/gi;
     let m: RegExpExecArray | null;
+    const scriptUrls: string[] = [];
     while ((m = scriptRegex.exec(html)) !== null) {
       const src = m[1];
-      const resolved = src.startsWith("http")
-        ? src
-        : `${ARYAVIDYA_BASE}/${src.replace(/^\//, "")}`;
+      const resolved = src.startsWith("http") ? src : `${ARYAVIDYA_BASE}/${src.replace(/^\//, "")}`;
       scriptUrls.push(resolved);
     }
-    report.jsBundles = scriptUrls;
+    report.jsUrls = scriptUrls;
 
-    // Step 3: Download each JS bundle and search extensively
+    // Step 2: Download the main JS and extract khazana context + route patterns
     for (const jsUrl of scriptUrls) {
       try {
         const jsRes = await fetch(jsUrl, {
@@ -435,128 +412,30 @@ async function khazanaDiscover(): Promise<Response> {
         });
         if (!jsRes.ok) continue;
         const jsText = await jsRes.text();
-        const source = jsUrl.split("/").pop() || jsUrl;
 
-        // Strategy A: Find all occurrences of khazana with surrounding context
+        // Extract khazana context (limited to 15 matches to stay lightweight)
         let searchFrom = 0;
-        while (true) {
+        while (report.khazanaContext.length < 15) {
           const idx = jsText.toLowerCase().indexOf("khazana", searchFrom);
           if (idx === -1) break;
-          const start = Math.max(0, idx - 200);
-          const end = Math.min(jsText.length, idx + 200);
-          report.khazanaContext.push({ source, context: jsText.slice(start, end) });
+          const start = Math.max(0, idx - 100);
+          const end = Math.min(jsText.length, idx + 100);
+          report.khazanaContext.push(jsText.slice(start, end));
           searchFrom = idx + 1;
-          if (report.khazanaContext.length > 40) break;
         }
 
-        // Strategy B: Extract all string literals and try to decode them
-        // Find all quoted strings (single, double, template)
-        const stringRegex = /(?:["'`])((?:[^"'`\\]|\\.){2,500})(?:["'`])/g;
-        const decodedStrings: string[] = [];
-        while ((m = stringRegex.exec(jsText)) !== null) {
-          const raw = m[1];
-          // Try base64+XOR decode
-          const decoded = tryDecodeBase64Xor(raw);
-          if (decoded && decoded.length > 1 && decoded.length < 300) {
-            decodedStrings.push(decoded);
-            // Check if decoded string looks like an API path
-            if (decoded.startsWith("/") && (decoded.includes("batch") || decoded.includes("khazana") || decoded.includes("subject") || decoded.includes("material") || decoded.includes("content") || decoded.includes("v1") || decoded.includes("v3"))) {
-              report.decodedApiPaths.push({ source, path: decoded, original: raw.slice(0, 50) });
-            }
-          }
-          // Also check the raw string itself
-          if (raw.startsWith("/") && (raw.includes("khazana") || raw.includes("batch") || raw.includes("subject") || raw.includes("material")) && raw.length < 200) {
-            report.apiPaths.push({ source, path: raw });
-          }
-        }
-        report.deobfuscated = report.deobfuscated.concat(decodedStrings.filter((s: string) => s.includes("khazana") || s.includes("batch") || s.includes("material") || s.includes("content") || s.startsWith("/")));
-
-        // Strategy C: Extract the string array (large array of strings/encoded values)
-        // Look for patterns like: const xxx = ["...", "...", ...] or [123, 456, ...]
-        const arrayRegex = /\[\s*((?:"[^"]*"|'[^']*'|`[^`]*`|\d+|[a-fA-F0-9]{4,})\s*(?:,\s*(?:"[^"]*"|'[^']*'|`[^`]*`|\d+|[a-fA-F0-9]{4,})\s*)*)\]/g;
-        while ((m = arrayRegex.exec(jsText)) !== null) {
-          const arrContent = m[1];
-          // Try to extract individual strings and decode them
-          const innerStrings = arrContent.match(/["'`]([^"'`]{2,200})["'`]/g) || [];
-          for (const s of innerStrings) {
-            const cleaned = s.replace(/^["'`]|["'`]$/g, "");
-            const decoded = tryDecodeBase64Xor(cleaned);
-            if (decoded && decoded.startsWith("/") && decoded.length < 200) {
-              report.decodedApiPaths.push({ source, path: decoded, original: cleaned.slice(0, 50) });
-            }
-          }
-        }
-
-        // Strategy D: All string literals containing khazana
-        const stringKhazanaRegex = /["'`]([^"'`]{0,100}khazana[^"'`]{0,100})["'`]/gi;
-        while ((m = stringKhazanaRegex.exec(jsText)) !== null) {
-          report.khazanaMatches.push({ source, match: m[1] });
-        }
-
-        // Strategy E: Look for route regex patterns (already visible in context)
-        // Extract all regex patterns that contain khazana
-        const routeRegex = /(\/\\?[\/a-zA-Z0-9_*+?:()\\[\]^${}|.-]*khazana[a-zA-Z0-9_*+?:()\\[\]^${}|.\/-]*)/gi;
+        // Extract route regex patterns containing khazana
+        const routeRegex = /\/\\?[\/a-zA-Z0-9_*+?:()\\[\]^${}|.\-]*khazana[a-zA-Z0-9_*+?:()\\[\]^${}|.\-/]*/gi;
         while ((m = routeRegex.exec(jsText)) !== null) {
-          report.khazanaMatches.push({ source, type: "route-regex", match: m[1] });
+          report.routePatterns.push(m[0]);
         }
-
-        // Strategy F: All .php endpoint references
-        const phpRegex = /["'`]([^"'`]*\.php[^"'`]*)["'`]/gi;
-        while ((m = phpRegex.exec(jsText)) !== null) {
-          const p = m[1];
-          if (p.length < 100) report.apiPaths.push({ source, path: p });
-        }
-
-        // Strategy G: Look for fetch/XHR calls with URL patterns
-        // Match: fetch("..."), url:"...", or $.ajax({url:"..."})
-        const fetchRegex = /(?:fetch|url|href|src)\s*[:=]\s*["'`]([^"'`]{3,200})["'`]/gi;
-        while ((m = fetchRegex.exec(jsText)) !== null) {
-          const p = m[1];
-          if (p.startsWith("/") && (p.includes("batch") || p.includes("khazana") || p.includes("subject") || p.includes("material") || p.includes("content") || p.includes("v1") || p.includes("v3") || p.includes(".php"))) {
-            report.apiPaths.push({ source, path: p });
-          }
-        }
-
-        // Strategy H: Look for template literal patterns with khazana
-        // Match: `/v3/batches/${x}/khazana` or similar
-        const templateRegex = /`([^`]{0,150}khazana[^`]{0,150})`/gi;
-        while ((m = templateRegex.exec(jsText)) !== null) {
-          report.khazanaMatches.push({ source, type: "template", match: m[1] });
-        }
-
-        // Strategy I: Look for API path construction patterns
-        // Match: "/v3/batches/" + ... or `/v1/` + ...
-        const apiConcatRegex = /["'`](\/(?:v[13]|batch-service)\/[^"'`]{0,100})["'`]/gi;
-        while ((m = apiConcatRegex.exec(jsText)) !== null) {
-          report.apiPaths.push({ source, path: m[1] });
-        }
-      } catch { /* skip bundle */ }
+      } catch { /* skip */ }
     }
 
-    // Deduplicate
-    const seenMatches = new Set<string>();
-    report.khazanaMatches = report.khazanaMatches.filter((m: any) => {
-      const key = m.match ?? m.context ?? "";
-      if (seenMatches.has(key)) return false;
-      seenMatches.add(key);
-      return true;
-    });
-
-    const seenPaths = new Set<string>();
-    report.apiPaths = report.apiPaths.filter((p: any) => {
-      if (seenPaths.has(p.path)) return false;
-      seenPaths.add(p.path);
-      return true;
-    });
-
-    const seenDecoded = new Set<string>();
-    report.decodedApiPaths = report.decodedApiPaths.filter((p: any) => {
-      if (seenDecoded.has(p.path)) return false;
-      seenDecoded.add(p.path);
-      return true;
-    });
+    // Deduplicate route patterns
+    report.routePatterns = [...new Set(report.routePatterns)];
   } catch (err: any) {
-    report.error = err?.message ?? "SPA fetch failed";
+    report.error = err?.message ?? "discovery failed";
   }
 
   return corsResponse(200, JSON.stringify(report, null, 2));
