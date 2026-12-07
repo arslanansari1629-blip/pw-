@@ -837,10 +837,11 @@ async function pwTopicContentDiscover(batchId: string, subjectId: string, topicI
  * a fallback for public endpoints like batch details.
  */
 async function pwTopicContentFetch(batchId: string, subjectId: string, topicId: string): Promise<Response> {
-  const S4 = "https://s4-cdn.samfygros.com/radha";
-  const S5 = "https://s5-cdn.samfygros.com/radha";
+  // The PW website proxy at /api/pw/radha/ handles authentication
+  // and returns real content. S4/S5 CDN returns 404, PenPencil returns 401.
+  const PW_PROXY = "https://nexuslearnings.ai.studio/api/pw/radha";
   const PP = "https://api.penpencil.co";
-  const BASES = [S4, S5, PP];
+  const BASES = [PW_PROXY, PP];
   const headers = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
     "Accept": "application/json",
@@ -866,7 +867,7 @@ async function pwTopicContentFetch(batchId: string, subjectId: string, topicId: 
     return [];
   }
 
-  // Helper: fetch JSON with pagination, trying S4 CDN first, then S5, then PenPencil
+  // Helper: fetch JSON with pagination, trying PW proxy first, then PenPencil
   async function fetchPaginated(path: string, maxPages: number = 5): Promise<any[]> {
     for (const base of BASES) {
       const allItems: any[] = [];
