@@ -623,6 +623,153 @@ async function pwContentDiscover(batchId: string): Promise<Response> {
 }
 
 /**
+ * Ultra-advanced PW topic-level content discovery.
+ * Probes ALL known PW API endpoint patterns for a specific topic to find
+ * the actual lecture items (videos, notes, DPPs, exercises) within it.
+ *
+ * Input: batchId, subjectId (the subject _id), topicId (the topic _id)
+ * Tests 30+ endpoint patterns including:
+ *   - /v1/batches/{B}/subject/{S}/topic/{T}/...
+ *   - /v1/batches/{B}/subject/{S}/contents?tagId={T}
+ *   - /batch-service/... patterns
+ *   - contentType filters (LECTURES, NOTES, DPP, etc.)
+ */
+async function pwTopicContentDiscover(batchId: string, subjectId: string, topicId: string): Promise<Response> {
+  const PP = "https://api.penpencil.co";
+  const S4 = "https://s4-cdn.samfygros.com/radha";
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+    "Accept": "application/json",
+    "Referer": "https://nexuslearnings.ai.studio/pw/",
+  };
+
+  const report: any = {
+    batchId,
+    subjectId,
+    topicId,
+    workingEndpoints: [],
+  };
+
+  // Generate all endpoint patterns to test
+  const bases = [
+    { base: PP, label: "penpencil" },
+    { base: S4, label: "s4cdn" },
+  ];
+
+  const pathTemplates: { label: string; path: string }[] = [
+    // Topic-specific content endpoints
+    { label: "topic_contents_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/contents?page=1&limit=50` },
+    { label: "topic_contents_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/contents?page=1&limit=50` },
+    { label: "topic_lectures_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/lectures?page=1&limit=50` },
+    { label: "topic_lectures_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/lectures?page=1&limit=50` },
+    { label: "topic_schedule_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/schedule?page=1&limit=50` },
+    { label: "topic_schedule_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/schedule?page=1&limit=50` },
+    { label: "topic_notes_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/notes?page=1&limit=50` },
+    { label: "topic_notes_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/notes?page=1&limit=50` },
+    { label: "topic_dpp_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/dpp?page=1&limit=50` },
+    { label: "topic_dpp_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/dpp?page=1&limit=50` },
+    { label: "topic_materials_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/materials?page=1&limit=50` },
+    { label: "topic_materials_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/materials?page=1&limit=50` },
+    { label: "topic_resources_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}/resources?page=1&limit=50` },
+    { label: "topic_resources_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}/resources?page=1&limit=50` },
+
+    // Subject-level content with tagId filter
+    { label: "subject_contents_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_contents_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_schedules_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/schedules?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_schedules_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/schedules?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_lectures_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/lectures?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_lectures_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/lectures?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_notes_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/notes?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_notes_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/notes?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_dpp_tag_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/dpp?page=1&limit=50&tagId=${topicId}` },
+    { label: "subject_dpp_tag_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/dpp?page=1&limit=50&tagId=${topicId}` },
+
+    // Content type filter variations
+    { label: "subject_contents_LECTURES_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=LECTURES&tagId=${topicId}` },
+    { label: "subject_contents_LECTURES_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=LECTURES&tagId=${topicId}` },
+    { label: "subject_contents_NOTES_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=NOTES&tagId=${topicId}` },
+    { label: "subject_contents_NOTES_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=NOTES&tagId=${topicId}` },
+    { label: "subject_contents_DPP_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=DPP&tagId=${topicId}` },
+    { label: "subject_contents_DPP_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=50&contentType=DPP&tagId=${topicId}` },
+
+    // Batch-service style endpoints
+    { label: "batch_service_schedules_v3", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=50&contentType=LECTURES&contentFilter=ALL&tagId=${topicId}` },
+    { label: "batch_service_schedules_notes", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=50&contentType=NOTES&contentFilter=ALL&tagId=${topicId}` },
+    { label: "batch_service_schedules_dpp", path: `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=50&contentType=DPP&contentFilter=ALL&tagId=${topicId}` },
+
+    // Topic details endpoint
+    { label: "topic_details_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topic/${topicId}` },
+    { label: "topic_details_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topic/${topicId}` },
+
+    // Flat topic list with all data
+    { label: "topics_with_content_v1", path: `/v1/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50` },
+    { label: "topics_with_content_v3", path: `/v3/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50` },
+  ];
+
+  // Test each base + path combination
+  for (const baseInfo of bases) {
+    for (const template of pathTemplates) {
+      const url = baseInfo.base + template.path;
+      try {
+        const res = await fetch(url, { headers, redirect: "follow" });
+        if (res.ok) {
+          const text = await res.text();
+          try {
+            const json = JSON.parse(text);
+            const data = json.data;
+            let count = 0;
+            let type = "unknown";
+            let items: any[] = [];
+
+            if (Array.isArray(data)) {
+              count = data.length;
+              type = "array";
+              items = data;
+            } else if (data) {
+              if (Array.isArray(data.topics)) { count = data.topics.length; type = "topics"; items = data.topics; }
+              else if (Array.isArray(data.list)) { count = data.list.length; type = "list"; items = data.list; }
+              else if (Array.isArray(data.schedules)) { count = data.schedules.length; type = "schedules"; items = data.schedules; }
+              else if (Array.isArray(data.contents)) { count = data.contents.length; type = "contents"; items = data.contents; }
+              else if (Array.isArray(data.lectures)) { count = data.lectures.length; type = "lectures"; items = data.lectures; }
+              else if (Array.isArray(data.chapters)) { count = data.chapters.length; type = "chapters"; items = data.chapters; }
+              else if (Array.isArray(data.notes)) { count = data.notes.length; type = "notes"; items = data.notes; }
+              else if (Array.isArray(data.dpp)) { count = data.dpp.length; type = "dpp"; items = data.dpp; }
+              else if (Array.isArray(data.materials)) { count = data.materials.length; type = "materials"; items = data.materials; }
+              else if (Array.isArray(data.khazana)) { count = data.khazana.length; type = "khazana"; items = data.khazana; }
+              else if (Array.isArray(data.resources)) { count = data.resources.length; type = "resources"; items = data.resources; }
+              else if (Array.isArray(data.items)) { count = data.items.length; type = "items"; items = data.items; }
+              else if (Array.isArray(data.tests)) { count = data.tests.length; type = "tests"; items = data.tests; }
+              else { type = "object"; count = 1; }
+            }
+
+            // Only record if there's actual content
+            if (count > 0 || (data && !Array.isArray(data))) {
+              const sample = items.length > 0 ? JSON.stringify(items[0]).slice(0, 800) : JSON.stringify(data).slice(0, 800);
+              report.workingEndpoints.push({
+                base: baseInfo.label,
+                label: template.label,
+                url: url,
+                status: res.status,
+                type: type,
+                count: count,
+                sample: sample,
+              });
+            }
+          } catch {
+            // Non-JSON response
+          }
+        }
+      } catch {
+        // Network error, skip
+      }
+    }
+  }
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
+/**
  * Ultra-advanced multi-source PW API proxy.
  *
  * The PW website (nexuslearnings.ai.studio) uses pw-radha-client.js which
@@ -1556,6 +1703,21 @@ export default {
       const bid = url.pathname.split("/").pop()!;
       try { return await pwContentDiscover(bid); }
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_content_discover_failed", message: err?.message ?? "failed" })); }
+    }
+
+    // --- PW topic-level content discovery: probe lecture items within a topic ---
+    // Format: /api/aryavidya/_pw-topic-content/{batchId}/{subjectId}/{topicId}
+    if (url.pathname.startsWith("/api/aryavidya/_pw-topic-content/")) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      // parts: ["api", "aryavidya", "_pw-topic-content", batchId, subjectId, topicId]
+      const bid = parts[3];
+      const sid = parts[4];
+      const tid = parts[5];
+      if (bid && sid && tid) {
+        try { return await pwTopicContentDiscover(bid, sid, tid); }
+        catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_topic_content_discover_failed", message: err?.message ?? "failed" })); }
+      }
+      return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-topic-content/{batchId}/{subjectId}/{topicId}" }));
     }
 
     // --- AryaVidya ultra-advanced catch-all gateway proxy ---
