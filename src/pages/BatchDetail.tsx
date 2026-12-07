@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { getBatchLive, type Batch } from "../data/catalog";
 import { fetchAryaVidyaKhazana, type ApiKhazanaItem } from "../lib/contentApi";
 import { StarRating } from "../components/StarRating";
-import { PlayIcon, FileIcon } from "../components/Icons";
+import { PlayIcon, FileIcon, SearchIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -14,14 +14,33 @@ const TYPE_LABEL: Record<string, string> = {
 
 type LoadState = "loading" | "ready" | "error";
 type Tab = "subjects" | "khazana";
+type SearchType = "lectures" | "dpp" | "notes";
+
+// Subject icon mapping — returns a colored gradient + emoji-style label
+function getSubjectStyle(name: string): { gradient: string; abbr: string } {
+  const n = name.toLowerCase();
+  if (n.includes("physics") || n.includes("science")) return { gradient: "linear-gradient(135deg,#4facfe,#00f2fe)", abbr: "Ph" };
+  if (n.includes("chemistry")) return { gradient: "linear-gradient(135deg,#43e97b,#38f9d7)", abbr: "Ch" };
+  if (n.includes("math")) return { gradient: "linear-gradient(135deg,#fa709a,#fee140)", abbr: "Ma" };
+  if (n.includes("biology")) return { gradient: "linear-gradient(135deg,#a8edea,#fed6e3)", abbr: "Bi" };
+  if (n.includes("hindi")) return { gradient: "linear-gradient(135deg,#ff9a9e,#fad0c4)", abbr: "Hi" };
+  if (n.includes("english")) return { gradient: "linear-gradient(135deg,#a18cd1,#fbc2eb)", abbr: "En" };
+  if (n.includes("sanskrit")) return { gradient: "linear-gradient(135deg,#84fab0,#8fd3f4)", abbr: "Sa" };
+  if (n.includes("social")) return { gradient: "linear-gradient(135deg,#fccb90,#d57eeb)", abbr: "Sc" };
+  if (n.includes("computer")) return { gradient: "linear-gradient(135deg,#667eea,#764ba2)", abbr: "Co" };
+  if (n.includes("economic")) return { gradient: "linear-gradient(135deg,#f093fb,#f5576c)", abbr: "Ec" };
+  return { gradient: "linear-gradient(135deg,#5ee7df,#b490ca)", abbr: name.slice(0, 2).toUpperCase() };
+}
 
 export function BatchDetail() {
   const { id = "" } = useParams();
   const [batch, setBatch] = useState<Batch | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const [errorMsg, setErrorMsg] = useState("");
-  const [subjectId, setSubjectId] = useState("");
+  const [selectedSubject, setSelectedSubject] = useState<string>("");
   const [tab, setTab] = useState<Tab>("subjects");
+  const [searchType, setSearchType] = useState<SearchType>("lectures");
+  const [searchQuery, setSearchQuery] = useState("");
   const [khazana, setKhazana] = useState<ApiKhazanaItem[]>([]);
   const [khazanaLoading, setKhazanaLoading] = useState(false);
 
@@ -30,7 +49,7 @@ export function BatchDetail() {
     let cancelled = false;
     setState("loading");
     setBatch(null);
-    setSubjectId("");
+    setSelectedSubject("");
     setErrorMsg("");
     setKhazana([]);
     setTab("subjects");
@@ -39,7 +58,7 @@ export function BatchDetail() {
       .then((b) => {
         if (cancelled) return;
         setBatch(b);
-        setSubjectId(b.subjects[0]?.id ?? "");
+        setSelectedSubject(b.subjects[0]?.id ?? "");
         setState("ready");
       })
       .catch((err: any) => {
@@ -75,9 +94,25 @@ export function BatchDetail() {
   }, [tab, id, batch, khazana.length]);
 
   const subject = useMemo(
-    () => batch?.subjects.find((s) => s.id === subjectId) ?? batch?.subjects[0],
-    [batch, subjectId]
+    () => batch?.subjects.find((s) => s.id === selectedSubject) ?? batch?.subjects[0],
+    [batch, selectedSubject]
   );
+
+  // Filter lectures by search type and query
+  const filteredLectures = useMemo(() => {
+    if (!subject) return [];
+    return subject.chapters.flatMap((ch) =>
+      ch.lectures
+        .filter((lec) => {
+          if (searchType === "lectures" && lec.type !== "video") return false;
+          if (searchType === "dpp" && lec.type !== "dpp") return false;
+          if (searchType === "notes" && lec.type !== "notes") return false;
+          if (searchQuery && !lec.title.toLowerCase().includes(searchQuery.toLowerCase())) return false;
+          return true;
+        })
+        .map((lec) => ({ ...lec, chapterName: ch.name, chapterId: ch.id }))
+    );
+  }, [subject, searchType, searchQuery]);
 
   if (state === "loading") {
     return (
@@ -120,7 +155,7 @@ export function BatchDetail() {
           ← All batches
         </Link>
 
-        {/* Hero */}
+        {/* Batch header */}
         <div className="av-hero">
           <div className="av-hero__badge">{batch.tag} · {batch.exam}</div>
           <h1 className="av-hero__title">{batch.title}</h1>
@@ -138,7 +173,7 @@ export function BatchDetail() {
           </div>
         </div>
 
-        {/* Tab bar */}
+        {/* Tab bar: Subjects / Khazana */}
         <div className="av-tabbar">
           <button
             className={"av-tabbar__btn" + (tab === "subjects" ? " active" : "")}
@@ -157,22 +192,65 @@ export function BatchDetail() {
         {/* Subjects tab */}
         {tab === "subjects" && (
           <>
-            <div className="av-tabs">
+            {/* Search bar with type tabs */}
+            <div className="av-searchbar">
+              <div className="av-searchbar__types">
+                <button
+                  className={"av-searchbar__type" + (searchType === "lectures" ? " active" : "")}
+                  onClick={() => setSearchType("lectures")}
+                >
+                  Search for Lectures
+                </button>
+                <button
+                  className={"av-searchbar__type" + (searchType === "dpp" ? " active" : "")}
+                  onClick={() => setSearchType("dpp")}
+                >
+                  Search for DPPs
+                </button>
+                <button
+                  className={"av-searchbar__type" + (searchType === "notes" ? " active" : "")}
+                  onClick={() => setSearchType("notes")}
+                >
+                  Search for Notes
+                </button>
+              </div>
+              <div className="av-searchbar__input">
+                <SearchIcon />
+                <input
+                  type="text"
+                  placeholder={`Search ${searchType}...`}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {/* Subject cards grid */}
+            <div className="av-subject-grid">
               {batch.subjects.map((s) => {
-                const count = s.chapters.reduce((a, c) => a + c.lectures.length, 0);
+                const style = getSubjectStyle(s.name);
+                const lecCount = s.chapters.reduce((a, c) => a + c.lectures.length, 0);
                 return (
                   <button
                     key={s.id}
-                    className={"av-tab" + (s.id === subject?.id ? " active" : "")}
-                    onClick={() => setSubjectId(s.id)}
+                    className={"av-subject-card" + (s.id === subject?.id ? " active" : "")}
+                    onClick={() => setSelectedSubject(s.id)}
                   >
-                    <span className="av-tab__name">{s.name}</span>
-                    <span className="av-tab__count">{count}</span>
+                    <div className="av-subject-card__icon" style={{ background: style.gradient }}>
+                      <span>{style.abbr}</span>
+                    </div>
+                    <div className="av-subject-card__body">
+                      <span className="av-subject-card__name">{s.name}</span>
+                      <span className="av-subject-card__counts">
+                        {lecCount} Lectures {s.chapters.length} Chapters
+                      </span>
+                    </div>
                   </button>
                 );
               })}
             </div>
 
+            {/* Selected subject content */}
             {subject && (
               <div className="av-content">
                 <div className="av-content__head">
@@ -183,15 +261,11 @@ export function BatchDetail() {
                   </span>
                 </div>
 
-                {subject.chapters.map((ch, idx) => (
-                  <div className="av-chapter" key={ch.id}>
-                    <div className="av-chapter__head">
-                      <span className="av-chapter__num">{idx + 1}</span>
-                      <span className="av-chapter__name">{ch.name}</span>
-                      <span className="av-chapter__cnt">{ch.lectures.length} lectures</span>
-                    </div>
-                    <div className="av-chapter__body">
-                      {ch.lectures.map((lec, leidx) => (
+                {searchQuery || searchType !== "lectures" ? (
+                  /* Flat filtered list when searching */
+                  filteredLectures.length > 0 ? (
+                    <div className="av-search-results">
+                      {filteredLectures.map((lec, idx) => (
                         <Link
                           to={`/watch/${batch.id}/${lec.id}`}
                           className="av-lecture"
@@ -206,7 +280,7 @@ export function BatchDetail() {
                               {lec.title}
                             </span>
                             <span className="av-lecture__meta">
-                              {lec.duration || `Lecture ${leidx + 1}`}
+                              {lec.chapterName} · {lec.duration || `Item ${idx + 1}`}
                             </span>
                           </span>
                           <span className={"av-lecture__type av-lecture__type--" + lec.type}>
@@ -215,10 +289,50 @@ export function BatchDetail() {
                         </Link>
                       ))}
                     </div>
-                  </div>
-                ))}
+                  ) : (
+                    <div className="av-empty">
+                      No {searchType} found for "{searchQuery}" in {subject.name}.
+                    </div>
+                  )
+                ) : (
+                  /* Chapter list when not searching */
+                  subject.chapters.map((ch, idx) => (
+                    <div className="av-chapter" key={ch.id}>
+                      <div className="av-chapter__head">
+                        <span className="av-chapter__num">{idx + 1}</span>
+                        <span className="av-chapter__name">{ch.name}</span>
+                        <span className="av-chapter__cnt">{ch.lectures.length} lectures</span>
+                      </div>
+                      <div className="av-chapter__body">
+                        {ch.lectures.map((lec, leidx) => (
+                          <Link
+                            to={`/watch/${batch.id}/${lec.id}`}
+                            className="av-lecture"
+                            key={lec.id}
+                          >
+                            <span className="av-lecture__play">
+                              <PlayIcon size={16} />
+                            </span>
+                            <span className="av-lecture__main">
+                              <span className="av-lecture__title">
+                                {lec.done ? "✅ " : ""}
+                                {lec.title}
+                              </span>
+                              <span className="av-lecture__meta">
+                                {lec.duration || `Lecture ${leidx + 1}`}
+                              </span>
+                            </span>
+                            <span className={"av-lecture__type av-lecture__type--" + lec.type}>
+                              {TYPE_LABEL[lec.type] ?? "Video"}
+                            </span>
+                          </Link>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
 
-                {subject.chapters.length === 0 && (
+                {!searchQuery && searchType === "lectures" && subject.chapters.length === 0 && (
                   <div className="av-empty">No chapters available for this subject.</div>
                 )}
               </div>
@@ -262,10 +376,11 @@ export function BatchDetail() {
                     </div>
                     <div className="av-khazana-card__body">
                       <span className="av-khazana-card__title">{item.title}</span>
-                      {(item.subject || item.chapter) && (
+                      {(item.subject || item.chapter || item.topic) && (
                         <span className="av-khazana-card__subject">
                           {item.subject && <>{item.subject}</>}
                           {item.chapter && (item.subject ? " · " : "")}{item.chapter}
+                          {item.topic && (item.chapter ? " · " : "")}{item.topic}
                         </span>
                       )}
                       {item.type && (

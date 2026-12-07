@@ -1241,6 +1241,129 @@ img {
   border-radius: 3px 3px 0 0;
 }
 
+/* Search bar with type tabs (PW-style) */
+.av-searchbar {
+  margin-bottom: 20px;
+}
+.av-searchbar__types {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.av-searchbar__type {
+  padding: 8px 16px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 20px;
+  background: #fff;
+  color: #64748b;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.av-searchbar__type:hover {
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+.av-searchbar__type.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+}
+.av-searchbar__input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 0 16px;
+  color: #94a3b8;
+  transition: border-color 0.2s ease;
+}
+.av-searchbar__input:focus-within {
+  border-color: #2563eb;
+}
+.av-searchbar__input input {
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 12px 0;
+  font-size: 14px;
+  color: #0f172a;
+  width: 100%;
+}
+
+/* Subject cards grid (PW-style) */
+.av-subject-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  margin-bottom: 24px;
+}
+.av-subject-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 14px;
+  background: #fff;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  text-align: left;
+  width: 100%;
+}
+.av-subject-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+  transform: translateY(-1px);
+}
+.av-subject-card.active {
+  border-color: #2563eb;
+  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.12);
+}
+.av-subject-card__icon {
+  width: 52px;
+  height: 52px;
+  flex: none;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+.av-subject-card__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.av-subject-card__name {
+  font-weight: 700;
+  font-size: 15px;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.av-subject-card__counts {
+  font-size: 12.5px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+/* Search results flat list */
+.av-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 /* Khazana */
 .av-loader--inline {
   padding: 40px 0;
