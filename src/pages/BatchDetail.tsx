@@ -15,6 +15,7 @@ const TYPE_LABEL: Record<string, string> = {
 type LoadState = "loading" | "ready" | "error";
 type Tab = "subjects" | "khazana";
 type SearchType = "lectures" | "dpp" | "notes";
+type ContentTab = "chapters" | "extra" | "material";
 
 // Subject icon mapping — returns a colored gradient + emoji-style label
 function getSubjectStyle(name: string): { gradient: string; abbr: string } {
@@ -41,6 +42,7 @@ export function BatchDetail() {
   const [tab, setTab] = useState<Tab>("subjects");
   const [searchType, setSearchType] = useState<SearchType>("lectures");
   const [searchQuery, setSearchQuery] = useState("");
+  const [contentTab, setContentTab] = useState<ContentTab>("chapters");
   const [khazana, setKhazana] = useState<ApiKhazanaItem[]>([]);
   const [khazanaLoading, setKhazanaLoading] = useState(false);
 
@@ -59,6 +61,7 @@ export function BatchDetail() {
         if (cancelled) return;
         setBatch(b);
         setSelectedSubject(b.subjects[0]?.id ?? "");
+        setContentTab("chapters");
         setState("ready");
       })
       .catch((err: any) => {
@@ -261,79 +264,124 @@ export function BatchDetail() {
                   </span>
                 </div>
 
-                {searchQuery || searchType !== "lectures" ? (
-                  /* Flat filtered list when searching */
-                  filteredLectures.length > 0 ? (
-                    <div className="av-search-results">
-                      {filteredLectures.map((lec, idx) => (
-                        <Link
-                          to={`/watch/${batch.id}/${lec.id}`}
-                          className="av-lecture"
-                          key={lec.id}
-                        >
-                          <span className="av-lecture__play">
-                            <PlayIcon size={16} />
-                          </span>
-                          <span className="av-lecture__main">
-                            <span className="av-lecture__title">
-                              {lec.done ? "✅ " : ""}
-                              {lec.title}
-                            </span>
-                            <span className="av-lecture__meta">
-                              {lec.chapterName} · {lec.duration || `Item ${idx + 1}`}
-                            </span>
-                          </span>
-                          <span className={"av-lecture__type av-lecture__type--" + lec.type}>
-                            {TYPE_LABEL[lec.type] ?? "Video"}
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="av-empty">
-                      No {searchType} found for "{searchQuery}" in {subject.name}.
-                    </div>
-                  )
-                ) : (
-                  /* Chapter list when not searching */
-                  subject.chapters.map((ch, idx) => (
-                    <div className="av-chapter" key={ch.id}>
-                      <div className="av-chapter__head">
-                        <span className="av-chapter__num">{idx + 1}</span>
-                        <span className="av-chapter__name">{ch.name}</span>
-                        <span className="av-chapter__cnt">{ch.lectures.length} lectures</span>
-                      </div>
-                      <div className="av-chapter__body">
-                        {ch.lectures.map((lec, leidx) => (
-                          <Link
-                            to={`/watch/${batch.id}/${lec.id}`}
-                            className="av-lecture"
-                            key={lec.id}
-                          >
-                            <span className="av-lecture__play">
-                              <PlayIcon size={16} />
-                            </span>
-                            <span className="av-lecture__main">
-                              <span className="av-lecture__title">
-                                {lec.done ? "✅ " : ""}
-                                {lec.title}
+                {/* Sub-tabs: All Chapters / Extra Lectures / Study Material */}
+                <div className="av-subtabs">
+                  <button
+                    className={"av-subtab" + (contentTab === "chapters" ? " active" : "")}
+                    onClick={() => setContentTab("chapters")}
+                  >
+                    All Chapters
+                  </button>
+                  <button
+                    className={"av-subtab" + (contentTab === "extra" ? " active" : "")}
+                    onClick={() => setContentTab("extra")}
+                  >
+                    Extra Lectures
+                  </button>
+                  <button
+                    className={"av-subtab" + (contentTab === "material" ? " active" : "")}
+                    onClick={() => setContentTab("material")}
+                  >
+                    Study Material
+                  </button>
+                </div>
+
+                {contentTab === "chapters" && (
+                  <>
+                    {/* Search bar within chapters view */}
+                    {(searchQuery || searchType !== "lectures") ? (
+                      filteredLectures.length > 0 ? (
+                        <div className="av-search-results">
+                          {filteredLectures.map((lec, idx) => (
+                            <Link
+                              to={`/watch/${batch.id}/${lec.id}`}
+                              className="av-lecture"
+                              key={lec.id}
+                            >
+                              <span className="av-lecture__play">
+                                <PlayIcon size={16} />
                               </span>
-                              <span className="av-lecture__meta">
-                                {lec.duration || `Lecture ${leidx + 1}`}
+                              <span className="av-lecture__main">
+                                <span className="av-lecture__title">
+                                  {lec.done ? "✅ " : ""}
+                                  {lec.title}
+                                </span>
+                                <span className="av-lecture__meta">
+                                  {lec.chapterName} · {lec.duration || `Item ${idx + 1}`}
+                                </span>
                               </span>
-                            </span>
-                            <span className={"av-lecture__type av-lecture__type--" + lec.type}>
-                              {TYPE_LABEL[lec.type] ?? "Video"}
-                            </span>
-                          </Link>
-                        ))}
-                      </div>
-                    </div>
-                  ))
+                              <span className={"av-lecture__type av-lecture__type--" + lec.type}>
+                                {TYPE_LABEL[lec.type] ?? "Video"}
+                              </span>
+                            </Link>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="av-empty">
+                          No {searchType} found for "{searchQuery}" in {subject.name}.
+                        </div>
+                      )
+                    ) : (
+                      /* PW-style chapter cards */
+                      subject.chapters.map((ch, idx) => {
+                        const videos = ch.lectures.filter((l) => l.type === "video").length;
+                        const exercises = ch.lectures.filter((l) => l.type === "dpp").length;
+                        const notes = ch.lectures.filter((l) => l.type === "notes").length;
+                        return (
+                          <div className="av-topic-card" key={ch.id}>
+                            <div className="av-topic-card__head">
+                              <span className="av-topic-card__num">{idx + 1}</span>
+                              <span className="av-topic-card__name">{ch.name}</span>
+                            </div>
+                            <div className="av-topic-card__counts">
+                              <span className="av-topic-card__count">{videos} Videos</span>
+                              <span className="av-topic-card__count">{exercises} Exercises</span>
+                              <span className="av-topic-card__count">{notes} Notes</span>
+                            </div>
+                            {/* Show lecture list when chapter has content */}
+                            {(videos > 0 || exercises > 0 || notes > 0) && (
+                              <div className="av-topic-card__body">
+                                {ch.lectures.map((lec, leidx) => (
+                                  <Link
+                                    to={`/watch/${batch.id}/${lec.id}`}
+                                    className="av-lecture"
+                                    key={lec.id}
+                                  >
+                                    <span className="av-lecture__play">
+                                      <PlayIcon size={16} />
+                                    </span>
+                                    <span className="av-lecture__main">
+                                      <span className="av-lecture__title">
+                                        {lec.done ? "✅ " : ""}
+                                        {lec.title}
+                                      </span>
+                                      <span className="av-lecture__meta">
+                                        {lec.duration || `Lecture ${leidx + 1}`}
+                                      </span>
+                                    </span>
+                                    <span className={"av-lecture__type av-lecture__type--" + lec.type}>
+                                      {TYPE_LABEL[lec.type] ?? "Video"}
+                                    </span>
+                                  </Link>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                    {!searchQuery && searchType === "lectures" && subject.chapters.length === 0 && (
+                      <div className="av-empty">No chapters available for this subject.</div>
+                    )}
+                  </>
                 )}
 
-                {!searchQuery && searchType === "lectures" && subject.chapters.length === 0 && (
-                  <div className="av-empty">No chapters available for this subject.</div>
+                {contentTab === "extra" && (
+                  <ExtraLecturesView batch={batch} subject={subject} />
+                )}
+
+                {contentTab === "material" && (
+                  <StudyMaterialView batch={batch} subject={subject} khazana={khazana} khazanaLoading={khazanaLoading} />
                 )}
               </div>
             )}
@@ -405,5 +453,165 @@ export function BatchDetail() {
         )}
       </main>
     </DashboardLayout>
+  );
+}
+
+// ---- Extra Lectures view ----
+
+function ExtraLecturesView({ batch, subject }: { batch: Batch; subject: NonNullable<Batch["subjects"][number]> }) {
+  // Collect all non-video lectures across all chapters
+  const extras = subject.chapters.flatMap((ch) =>
+    ch.lectures
+      .filter((l) => l.type !== "video")
+      .map((l) => ({ ...l, chapterName: ch.name }))
+  );
+
+  if (extras.length === 0) {
+    return <div className="av-empty">No extra lectures available for this subject.</div>;
+  }
+
+  return (
+    <div className="av-search-results">
+      {extras.map((lec, idx) => (
+        <Link
+          to={`/watch/${batch.id}/${lec.id}`}
+          className="av-lecture"
+          key={lec.id}
+        >
+          <span className="av-lecture__play">
+            <PlayIcon size={16} />
+          </span>
+          <span className="av-lecture__main">
+            <span className="av-lecture__title">
+              {lec.done ? "✅ " : ""}
+              {lec.title}
+            </span>
+            <span className="av-lecture__meta">
+              {lec.chapterName} · {lec.duration || `Item ${idx + 1}`}
+            </span>
+          </span>
+          <span className={"av-lecture__type av-lecture__type--" + lec.type}>
+            {TYPE_LABEL[lec.type] ?? "Video"}
+          </span>
+        </Link>
+      ))}
+    </div>
+  );
+}
+
+// ---- Study Material view ----
+
+function StudyMaterialView({
+  batch,
+  subject,
+  khazana,
+  khazanaLoading,
+}: {
+  batch: Batch;
+  subject: NonNullable<Batch["subjects"][number]>;
+  khazana: ApiKhazanaItem[];
+  khazanaLoading: boolean;
+}) {
+  // Collect notes and DPPs from chapters as study materials
+  const chapterMaterials = subject.chapters.flatMap((ch) => {
+    const notes = ch.lectures.filter((l) => l.type === "notes");
+    const dpps = ch.lectures.filter((l) => l.type === "dpp");
+    return [
+      ...notes.map((l) => ({ ...l, chapterName: ch.name, materialType: "Notes" })),
+      ...dpps.map((l) => ({ ...l, chapterName: ch.name, materialType: "DPP" })),
+    ];
+  });
+
+  const hasContent = chapterMaterials.length > 0 || khazana.length > 0;
+
+  if (!hasContent) {
+    return (
+      <div className="av-khazana-empty">
+        <FileIcon size={48} />
+        <p className="av-khazana-empty__title">No study materials available</p>
+        <p className="av-khazana-empty__msg">
+          Study materials haven't been published for {subject.name} yet. Check back later.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="av-material-list">
+      {/* Chapter notes and DPPs */}
+      {chapterMaterials.length > 0 && (
+        <>
+          <h3 className="av-material-section__title">Chapter Materials</h3>
+          <div className="av-khazana-grid">
+            {chapterMaterials.map((item) => (
+              <div className="av-khazana-card" key={item.id}>
+                <div className="av-khazana-card__icon">
+                  <FileIcon size={24} />
+                </div>
+                <div className="av-khazana-card__body">
+                  <span className="av-khazana-card__title">{item.title}</span>
+                  <span className="av-khazana-card__subject">
+                    {item.chapterName} · {item.materialType}
+                  </span>
+                  <span className="av-khazana-card__type">{item.materialType}</span>
+                  <Link
+                    to={`/watch/${batch.id}/${item.id}`}
+                    className="av-khazana-card__link"
+                  >
+                    Open ↗
+                  </Link>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* Khazana materials from API */}
+      {khazana.length > 0 && (
+        <>
+          <h3 className="av-material-section__title">Khazana Materials</h3>
+          <div className="av-khazana-grid">
+            {khazana.map((item) => (
+              <div className="av-khazana-card" key={item.id}>
+                <div className="av-khazana-card__icon">
+                  <FileIcon size={24} />
+                </div>
+                <div className="av-khazana-card__body">
+                  <span className="av-khazana-card__title">{item.title}</span>
+                  {(item.subject || item.chapter || item.topic) && (
+                    <span className="av-khazana-card__subject">
+                      {item.subject && <>{item.subject}</>}
+                      {item.chapter && (item.subject ? " · " : "")}{item.chapter}
+                      {item.topic && (item.chapter ? " · " : "")}{item.topic}
+                    </span>
+                  )}
+                  {item.type && (
+                    <span className="av-khazana-card__type">{item.type}</span>
+                  )}
+                  {item.url && (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="av-khazana-card__link"
+                    >
+                      Open material ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {khazanaLoading && khazana.length === 0 && chapterMaterials.length === 0 && (
+        <div className="av-loader av-loader--inline">
+          <div className="av-spinner" />
+          <p>Loading study materials…</p>
+        </div>
+      )}
+    </div>
   );
 }
