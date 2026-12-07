@@ -260,13 +260,16 @@ function isEmptyResponse(data: any): boolean {
 function normalizeLecture(l: any, subjectId?: string, topicId?: string): ApiLecture {
   if (!l) return { id: "", title: "Lecture", duration: "", contentType: "video" };
 
+  // AryaVidya wraps lectures as { type, _id, data: {...} }. Unwrap data.
+  const d = l.data && typeof l.data === "object" ? l.data : l;
+
   // Extract findKey (AryaVidya-specific) if present.
   const findKeyOut = { findKey: "", name: "" };
   extractFindKey(l, findKeyOut);
 
   const ct = String(
-    l.contentType ?? l.content_type ?? l.type ?? l.lectureType ?? l.lecture_type ??
-    l.videoType ?? l.video_type ?? "video"
+    d.contentType ?? d.content_type ?? d.type ?? l.type ?? d.lectureType ?? d.lecture_type ??
+    d.videoType ?? d.video_type ?? "LECTURE"
   ).toLowerCase();
   let type: ApiLecture["contentType"] = "video";
   if (ct.includes("note") || ct === "pdf") type = "notes";
@@ -276,49 +279,49 @@ function normalizeLecture(l: any, subjectId?: string, topicId?: string): ApiLect
   // Prefer findKey as the video ID (AryaVidya's video ID format).
   const videoId = String(
     findKeyOut.findKey ||
-    (l.id ?? l.lectureId ?? l.lecture_id ?? l.videoId ?? l.video_id ??
-      l.videoID ?? l._id ?? l.video?.id ?? l.childId ?? l.child_id ?? "")
+    (d._id ?? d.id ?? d.lectureId ?? d.lecture_id ?? d.videoId ?? d.video_id ??
+      d.videoID ?? l._id ?? d.video?.id ?? d.childId ?? d.child_id ?? "")
   );
 
   return {
     id: videoId,
     title: String(
-      findKeyOut.name ||
-      (l.title ?? l.name ?? l.lectureTitle ?? l.lecture_title ??
-        l.video_name ?? l.videoName ?? l.video?.name ?? l.video?.title ?? "Lecture")
+      (d.topic ?? findKeyOut.name) ||
+      (d.title ?? d.name ?? d.lectureTitle ?? d.lecture_title ??
+        d.video_name ?? d.videoName ?? d.video?.name ?? d.video?.title ?? "Lecture")
     ),
     duration: String(
-      l.duration ?? l.time ?? l.durationText ?? l.duration_text ??
-      l.videoDuration ?? l.video?.duration ?? ""
+      d.videoDetails?.duration ?? d.duration ?? d.time ?? d.durationText ?? d.duration_text ??
+      d.videoDuration ?? d.video?.duration ?? ""
     ),
     contentType: type,
-    isDone: Boolean(l.isDone ?? l.done ?? l.completed ?? l.is_done ?? l.watched ?? false),
+    isDone: Boolean(d.isDone ?? d.done ?? d.completed ?? d.is_done ?? d.watched ?? false),
 
-    batch_id: l.batch_id ?? l.batchId ?? l.batchID ?? l.bid ?? undefined,
-    program_id: l.program_id ?? l.programId ?? l.programID ?? undefined,
-    subjectId: l.subjectId ?? l.subject_id ?? l.subjectID ?? l.sid ?? l.subject?.id ?? subjectId,
-    topicId: l.topicId ?? l.topic_id ?? l.topicID ?? l.tid ?? l.topic?.id ?? topicId,
+    batch_id: d.batch_id ?? d.batchId ?? d.batchID ?? d.bid ?? l.batch_id ?? undefined,
+    program_id: d.program_id ?? d.programId ?? d.programID ?? undefined,
+    subjectId: d.batchSubjectId ?? d.subjectId ?? d.subject_id ?? d.subjectID ?? d.sid ?? d.subject?.id ?? subjectId,
+    topicId: d.topicId ?? d.topic_id ?? d.topicID ?? d.tid ?? d.topic?.id ?? topicId,
     videoId: videoId || undefined,
-    typeId: l.typeId ?? l.type_id ?? l.typeID ?? l.type?.id ?? undefined,
-    video_url: l.video_url ?? l.videoUrl ?? l.videoURL ?? l.video?.url ?? l.url ?? l.stream_url ?? l.streamUrl ?? undefined,
-    video_name: l.video_name ?? l.videoName ?? l.video?.name ?? l.video?.title ?? undefined,
-    video_img: l.video_img ?? l.videoImg ?? l.video?.img ?? l.video?.image ?? l.video?.thumbnail ?? undefined,
-    video_type: l.video_type ?? l.videoType ?? l.video?.type ?? undefined,
-    play_type: l.play_type ?? l.playType ?? undefined,
+    typeId: d.typeId ?? d.type_id ?? d.typeID ?? d.type?.id ?? undefined,
+    video_url: d.videoDetails?.videoUrl ?? d.video_url ?? d.videoUrl ?? d.videoURL ?? d.video?.url ?? d.url ?? d.stream_url ?? d.streamUrl ?? undefined,
+    video_name: d.videoDetails?.name ?? d.video_name ?? d.videoName ?? d.video?.name ?? d.video?.title ?? undefined,
+    video_img: d.videoDetails?.image ?? d.video_img ?? d.videoImg ?? d.video?.img ?? d.video?.image ?? d.video?.thumbnail ?? undefined,
+    video_type: d.video_type ?? d.videoType ?? d.video?.type ?? d.scheduleType ?? undefined,
+    play_type: d.play_type ?? d.playType ?? d.scheduleType ?? undefined,
 
     subject_slug: l.subject_slug ?? l.subjectSlug ?? undefined,
     topic_slug: l.topic_slug ?? l.topicSlug ?? undefined,
     teacher: l.teacher ?? l.faculty ?? l.mentor ?? undefined,
-    faculty_image: l.faculty_image ?? l.facultyImage ?? l.teacherImage ?? undefined,
-    image: l.image ?? l.thumbnail ?? l.thumbnailImage ?? l.video_img ?? l.videoImg ?? undefined,
-    urlType: l.urlType ?? l.url_type ?? undefined,
-    lecture_type: l.lecture_type ?? l.lectureType ?? l.type ?? undefined,
-    isLive: l.isLive ?? l.is_live ?? undefined,
-    batch_name: l.batch_name ?? l.batchName ?? undefined,
-    subject: l.subject?.name ?? l.subject ?? undefined,
-    poster: l.poster ?? l.thumbnail ?? l.image ?? l.video_img ?? undefined,
-    is_live: l.is_live ?? l.isLive ?? undefined,
-    schedule_id: l._id ?? l.scheduleId ?? l.schedule_id ?? undefined,
+    faculty_image: d.faculty_image ?? d.facultyImage ?? d.teacherImage ?? d.teacher?.image ?? undefined,
+    image: d.videoDetails?.image ?? d.image ?? d.thumbnail ?? d.thumbnailImage ?? d.video_img ?? d.videoImg ?? undefined,
+    urlType: d.urlType ?? d.url_type ?? d.scheduleType ?? undefined,
+    lecture_type: d.lecture_type ?? d.lectureType ?? d.type ?? l.type ?? undefined,
+    isLive: d.isLive ?? d.is_live ?? false,
+    batch_name: d.batchName ?? d.batch_name ?? undefined,
+    subject: d.subject?.name ?? d.subject ?? undefined,
+    poster: d.videoDetails?.image ?? d.previewImageUrl ?? d.poster ?? d.thumbnail ?? d.image ?? d.video_img ?? undefined,
+    is_live: d.is_live ?? d.isLive ?? false,
+    schedule_id: d._id ?? l._id ?? d.scheduleId ?? d.schedule_id ?? undefined,
     findKey: findKeyOut.findKey || undefined,
   };
 }
@@ -326,10 +329,10 @@ function normalizeLecture(l: any, subjectId?: string, topicId?: string): ApiLect
 /** Normalize a raw subject to ApiSubject. */
 function normalizeSubject(s: any): ApiSubject {
   return {
-    id: String(s.id ?? s.subjectId ?? s.subject_id ?? s.sid ?? s._id ?? ""),
-    name: String(s.name ?? s.subject ?? s.title ?? s.subjectName ?? s.subject_name ?? "Subject"),
+    id: String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid ?? ""),
+    name: String(s.subject ?? s.name ?? s.title ?? s.subjectName ?? s.subject_name ?? "Subject"),
     lectureCount: Number(s.lectureCount ?? s.lecture_count ?? s.lectures ?? s.totalLectures ?? 0),
-    chapterCount: Number(s.chapterCount ?? s.chapter_count ?? s.chapters ?? s.topics ?? s.totalTopics ?? 0),
+    chapterCount: Number(s.chapterCount ?? s.chapter_count ?? s.chapters ?? s.topics ?? s.totalTopics ?? s.tagCount ?? 0),
     icon: s.icon ?? s.thumbnail ?? s.image ?? s.subjectIcon ?? undefined,
   };
 }
@@ -337,7 +340,7 @@ function normalizeSubject(s: any): ApiSubject {
 /** Normalize a raw topic to ApiTopic. */
 function normalizeTopic(t: any, index: number, subjectId?: string): ApiTopic {
   return {
-    id: String(t.id ?? t.topicId ?? t.topic_id ?? t.tid ?? t._id ?? `${subjectId ?? ""}-t${index}`),
+    id: String(t._id ?? t.id ?? t.topicId ?? t.topic_id ?? t.tid ?? `${subjectId ?? ""}-t${index}`),
     name: String(t.name ?? t.title ?? t.topicName ?? t.topic_name ?? t.chapterName ?? `Chapter ${index + 1}`),
     lectureCount: t.lectureCount ?? t.lecture_count ?? t.lectures ?? t.videoCount ?? undefined,
     order: t.order ?? t.index ?? t.sort ?? t.position ?? index,
