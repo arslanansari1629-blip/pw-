@@ -348,88 +348,116 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
- * Extract API paths from obfuscated script.js by XOR-decoding all string literals.
- * The SPA decoder does: encoded[i] ^ key[i % key.length] — same XOR as the gateway.
- * Fetches the 1.5MB JS, extracts string literals 15+ chars, XOR-decodes each,
- * and filters for API-path-like results. Efficient to avoid Error 1102.
+ * Direct khazana API endpoint probe using known IDs.
+ * Tests khazana-specific paths mirroring the SPA route structure:
+ *   /batch/{B}/khazana/subject/{S}/chapter/{C}/topic/{T}
+ * with API prefixes /v1/, /v3/, /batch-service/v3/
+ * Also tests batch-service schedules endpoint with chapter ID as tagId.
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { jsLength: 0, totalStrings: 0, decodedApiPaths: [], sampleDecoded: [], gatewayRefs: [] };
-  const XOR_KEY = "fgsbhv235793853rifjb";
+  const report: any = { probes: {}, workingEndpoints: [], ids: {} };
 
-  function xorDecode(str: string): string {
-    const out: number[] = [];
-    for (let i = 0; i < str.length; i++) {
-      out.push(str.charCodeAt(i) ^ XOR_KEY.charCodeAt(i % XOR_KEY.length));
+  // Known IDs from user's khazana URLs
+  const BID = "6acc6da838f6f1f44a229f61";
+  // Chemistry
+  const CHEM_SID = "698093f36215d94f99128b8b";
+  const CHEM_CID = "698093feb76dc69f323d1c26";
+  const CHEM_TID = "69809454a4cd915298d3225d";
+  // Physics
+  const PHYS_SID = "698093f28655f976c4f778be";
+  const PHYS_CID = "698093fd54cf6b7d7255d789";
+
+  report.ids = { batch: BID, chemistry: { subject: CHEM_SID, chapter: CHEM_CID, topic: CHEM_TID }, physics: { subject: PHYS_SID, chapter: PHYS_CID } };
+
+  // Build khazana-specific API path patterns mirroring SPA routes
+  const patterns: { name: string; path: string }[] = [];
+
+  const prefixes = ["/v3/batches", "/v1/batches", "/batch-service/v3/batch-khazana"];
+  const suffixes = [
+    "khazana",
+    "khazana/subjects",
+    "khazana/subject",
+    "khazana/materials",
+    "materials",
+    "study-materials",
+    "resources",
+  ];
+
+  // Batch-level
+  for (const pre of prefixes) {
+    for (const suf of suffixes) {
+      patterns.push({ name: `${pre}/${BID}/${suf}`, path: `${pre}/${BID}/${suf}` });
     }
-    return String.fromCharCode(...out);
   }
 
-  try {
-    const jsRes = await fetch(`${ARYAVIDYA_BASE}/assets/js/script.js?v=1794639759`, {
-      headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
-      redirect: "follow",
+  // Subject-level khazana (chemistry)
+  for (const pre of prefixes) {
+    patterns.push({ name: `${pre}/${BID}/khazana/subject/${CHEM_SID}`, path: `${pre}/${BID}/khazana/subject/${CHEM_SID}` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/khazana`, path: `${pre}/${BID}/subject/${CHEM_SID}/khazana` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/khazana/chapters`, path: `${pre}/${BID}/subject/${CHEM_SID}/khazana/chapters` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/khazana/topics`, path: `${pre}/${BID}/subject/${CHEM_SID}/khazana/topics` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/khazana/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/khazana/materials` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/materials` });
+  }
+
+  // Chapter-level khazana (chemistry)
+  for (const pre of prefixes) {
+    patterns.push({ name: `${pre}/${BID}/khazana/subject/${CHEM_SID}/chapter/${CHEM_CID}`, path: `${pre}/${BID}/khazana/subject/${CHEM_SID}/chapter/${CHEM_CID}` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana/materials` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana/topics`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/khazana/topics` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/materials` });
+  }
+
+  // Topic-level khazana (chemistry) — deepest level
+  for (const pre of prefixes) {
+    patterns.push({ name: `${pre}/${BID}/khazana/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}`, path: `${pre}/${BID}/khazana/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}/khazana`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}/khazana` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}/materials`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}/materials` });
+    patterns.push({ name: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}`, path: `${pre}/${BID}/subject/${CHEM_SID}/chapter/${CHEM_CID}/topic/${CHEM_TID}` });
+  }
+
+  // batch-service schedules with chapter ID as tagId + khazana content types
+  const contentTypes = ["KHAZANA", "MATERIALS", "STUDY_MATERIALS", "RESOURCES", "CONTENTS", "STUDY", "MATERIAL", "ALL"];
+  for (const ct of contentTypes) {
+    patterns.push({
+      name: `batch-service/v3/batch-subject-schedules/${BID}/subject/${CHEM_SID}/contents?contentType=${ct}&tagId=${CHEM_CID}`,
+      path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${CHEM_SID}/contents?skip=0&limit=50&contentType=${ct}&contentFilter=ALL&tagId=${CHEM_CID}`,
     });
-    if (!jsRes.ok) {
-      report.error = `HTTP ${jsRes.status}`;
-      return corsResponse(200, JSON.stringify(report, null, 2));
-    }
-    const js = await jsRes.text();
-    report.jsLength = js.length;
+    patterns.push({
+      name: `batch-service/v3/batch-subject-schedules/${BID}/subject/${CHEM_SID}/contents?contentType=${ct}&tagId=${CHEM_TID}`,
+      path: `/batch-service/v3/batch-subject-schedules/${BID}/subject/${CHEM_SID}/contents?skip=0&limit=50&contentType=${ct}&contentFilter=ALL&tagId=${CHEM_TID}`,
+    });
+  }
 
-    // Search for gateway reference patterns (how the SPA calls the API)
-    const gatewayPatterns = ["arshya", "index.php", "metaData", "type=contents", "contents", "fetch("];
-    for (const gp of gatewayPatterns) {
-      const idx = js.toLowerCase().indexOf(gp.toLowerCase());
-      if (idx !== -1) {
-        const start = Math.max(0, idx - 100);
-        const end = Math.min(js.length, idx + 200);
-        report.gatewayRefs.push({ pattern: gp, context: js.slice(start, end) });
-      }
-    }
+  // Physics chapter-level
+  for (const pre of prefixes) {
+    patterns.push({ name: `${pre}/${BID}/khazana/subject/${PHYS_SID}/chapter/${PHYS_CID}`, path: `${pre}/${BID}/khazana/subject/${PHYS_SID}/chapter/${PHYS_CID}` });
+    patterns.push({ name: `${pre}/${BID}/subject/${PHYS_SID}/chapter/${PHYS_CID}/khazana`, path: `${pre}/${BID}/subject/${PHYS_SID}/chapter/${PHYS_CID}/khazana` });
+    patterns.push({ name: `${pre}/${BID}/subject/${PHYS_SID}/chapter/${PHYS_CID}/materials`, path: `${pre}/${BID}/subject/${PHYS_SID}/chapter/${PHYS_CID}/materials` });
+  }
 
-    // Extract all string literals 15+ chars (API paths are typically 20+ chars)
-    // Use a simple regex to find quoted strings
-    const stringRegex = /["'`]([^"'`\\]{15,300})["'`]/g;
-    let m: RegExpExecArray | null;
-    let count = 0;
-    const seen = new Set<string>();
-
-    while ((m = stringRegex.exec(js)) !== null && count < 2000) {
-      const raw = m[1];
-      count++;
-
-      // Quick filter: skip strings that are obviously JS (contain keywords, =, ;, etc.)
-      if (raw.includes("function") || raw.includes("var ") || raw.includes("const ") ||
-          raw.includes("return ") || raw.includes("==") || raw.includes("=>")) continue;
-
+  // Probe each pattern (limited concurrency to avoid 1102)
+  const MAX_CONCURRENCY = 5;
+  for (let i = 0; i < patterns.length; i += MAX_CONCURRENCY) {
+    const batch = patterns.slice(i, i + MAX_CONCURRENCY);
+    await Promise.all(batch.map(async ({ name, path }) => {
       try {
-        const decoded = xorDecode(raw);
-        // Check if decoded looks like an API path
-        if (decoded.startsWith("/") && decoded.length < 200 && decoded.length > 3 &&
-            (decoded.includes("khazana") || decoded.includes("batch") ||
-             decoded.includes("subject") || decoded.includes("material") ||
-             decoded.includes("content") || decoded.includes("v1") || decoded.includes("v3") ||
-             decoded.includes("service") || decoded.includes("topic") ||
-             decoded.includes("chapter") || decoded.includes("study") ||
-             decoded.includes("resource") || decoded.includes("schedule") ||
-             decoded.includes("contents"))) {
-          if (!seen.has(decoded)) {
-            seen.add(decoded);
-            report.decodedApiPaths.push(decoded);
-          }
+        const data = await aryavidyaGatewayGet(path);
+        const len = Array.isArray(data) ? data.length : (data ? Object.keys(data).length : 0);
+        if (len > 0) {
+          const sample = Array.isArray(data) && data.length > 0
+            ? JSON.stringify(data[0]).slice(0, 300)
+            : JSON.stringify(data).slice(0, 300);
+          report.probes[name] = { ok: true, count: len, sample };
+          report.workingEndpoints.push(name);
+        } else {
+          report.probes[name] = { ok: true, count: 0 };
         }
-        // Also keep some sample decoded strings for debugging
-        if (report.sampleDecoded.length < 20 && decoded.length > 3 && decoded.length < 100) {
-          report.sampleDecoded.push({ raw: raw.slice(0, 40), decoded });
-        }
-      } catch { /* skip */ }
-    }
-
-    report.totalStrings = count;
-    report.decodedApiPaths = report.decodedApiPaths.slice(0, 50);
-  } catch (err: any) {
-    report.error = err?.message ?? "discovery failed";
+      } catch (err: any) {
+        report.probes[name] = { ok: false, error: err?.message?.slice(0, 80) ?? "failed" };
+      }
+    }));
   }
 
   return corsResponse(200, JSON.stringify(report, null, 2));
