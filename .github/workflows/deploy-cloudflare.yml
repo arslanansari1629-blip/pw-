@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   deploy:
@@ -30,7 +31,28 @@ jobs:
         run: npm run build
 
       - name: Deploy to Cloudflare Workers
-        run: npx wrangler deploy
+        run: |
+          npx wrangler deploy 2>&1 | tee /tmp/deploy-log.txt
+          EXIT_CODE=${PIPESTATUS[0]}
+          exit $EXIT_CODE
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Post deploy log to issue
+        if: always()
+        run: |
+          {
+            echo "## Deploy Log"
+            echo ""
+            echo '```'
+            cat /tmp/deploy-log.txt 2>/dev/null || echo "No deploy log found"
+            echo '```'
+            echo ""
+            echo "Commit: ${{ github.sha }}"
+          } > /tmp/issue-body.md
+          gh issue create \
+            --title "Deploy log: run ${{ github.run_id }} (${{ github.run_conclusion }})" \
+            --body-file /tmp/issue-body.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
