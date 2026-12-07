@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useRef } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getBatchLive, type Batch, type Lecture } from "../data/catalog";
-import { buildVidcloudUrl, buildNexusUrl, buildAryaVidyaStreamUrl } from "../lib/player";
+import { buildNexusUrl, buildAryaVidyaStreamUrl } from "../lib/player";
 import { resolveAryaVidyaVideo } from "../lib/contentApi";
 import { PlayIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
@@ -92,18 +92,11 @@ export function Watch() {
       return;
     }
 
-    // If we already have a direct video_url (vidcloud), build iframe player.
+    // If we already have a direct video_url, use it as a native stream.
     if (current.lec.video_url) {
-      const vidcloudUrl = buildVidcloudUrl({
-        batchId,
-        lecture: current.lec,
-        batchTitle: batch?.title,
-        subjectName: current.subject,
-      });
-      if (vidcloudUrl) {
-        setPlayerMode({ kind: "iframe", url: vidcloudUrl, label: "vidcloud player" });
-        return;
-      }
+      const proxiedUrl = buildAryaVidyaStreamUrl(current.lec.video_url);
+      setPlayerMode({ kind: "hls", streamUrl: proxiedUrl, label: "AryaVidya player" });
+      return;
     }
 
     // Try AryaVidya resolution if we have a video ID (findKey or id).

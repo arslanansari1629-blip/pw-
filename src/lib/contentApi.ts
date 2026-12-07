@@ -2,41 +2,28 @@
 // Ultra-advanced live content API client for the EduVibe clone.
 //
 // Fetches ALL real content (subjects → chapters → lectures) from the
-// AryaVidya API (stream.aryavidya.cc), tried as the PRIMARY source, with
-// vidcloud and PiMaxer as fallbacks.
+// AryaVidya API (stream.aryavidya.cc) — the SOLE content source.
+// Vidcloud has been fully removed.
 //
-//   1. AryaVidya API (stream.aryavidya.cc) — PRIMARY. Uses the XOR-encrypted
-//      gateway (/arshya/index.php) with key "fgsbhv235793853rifjb" to break
-//      the bot protection. Catalog endpoints:
-//        /v3/batches/{B}/details                            → subjects
-//        /v1/batches/{B}/subject/{S}/topics                 → topics (paged)
-//        /batch-service/v3/batch-subject-schedules/{B}/subject/{S}/contents
-//          ?tagId={T}                                       → lectures
-//      Video resolution: play.php → challenge → PoW → POST → AES-256-CBC
-//      decrypt → signed m3u8 URL. Accessed via the /api/aryavidya/* proxy.
-//
-//   2. Vidcloud API (https://vidcloud.eu.org/api/*) — FALLBACK. Returns
-//      subjects → topics → lectures with DIRECT video stream URLs (video_url,
-//      CloudFront DASH .mpd manifests) for native playback. Accessed via
-//      the /api/vidcloud/* proxy which handles token generation and auth.
-//
-//   3. PiMaxer API (https://api.pimaxer.in/v2/*) — FALLBACK. Same content
-//      tree but without direct video URLs.
-//
-// When all APIs are unavailable, every call falls back to deterministic
-// sample generators in catalog.ts so the site stays fully functional.
+// AryaVidya API (stream.aryavidya.cc) uses an XOR-encrypted gateway
+// (/arshya/index.php) with key "fgsbhv235793853rifjb" to break the bot
+// protection. Catalog endpoints:
+//   /v3/batches/{B}/details                            → subjects
+//   /v1/batches/{B}/subject/{S}/topics                 → topics (paged)
+//   /batch-service/v3/batch-subject-schedules/{B}/subject/{S}/contents
+//     ?tagId={T}                                       → lectures
+// Video resolution: play.php → challenge → PoW → POST → AES-256-CBC
+// decrypt → signed m3u8 URL. Accessed via the /api/aryavidya/* proxy.
 //
 // The AryaVidya fetcher is ULTRA-ROBUST: it deeply normalises arbitrary
 // response shapes and performs multi-stage fetching (batch → subjects →
 // topics → lectures) when the batch endpoint doesn't include the full tree.
 //
 // All requests go through same-origin proxy paths served by the Cloudflare
-// Worker (src/worker.ts): /api/aryavidya/*, /api/vidcloud/*, /api/pimaxer/*.
+// Worker (src/worker.ts): /api/aryavidya/*.
 // ---------------------------------------------------------------------------
 
 const DEFAULT_API_BASE = "/api/pimaxer";
-const VIDCLOUD_API_BASE = "/api/vidcloud";
-const VIDCLOUD_ROOT_BASE = "/api/vidcloud/_root";
 const ARYAVIDYA_API_BASE = "/api/aryavidya";
 
 export function getApiBase(): string {
@@ -91,7 +78,7 @@ export interface ApiLecture {
   video_img?: string;
   video_type?: string;
   play_type?: string;
-  // vidcloud player fields
+  // AryaVidya player fields
   subject_slug?: string;
   topic_slug?: string;
   teacher?: string;
@@ -137,23 +124,6 @@ async function fetchJson<T>(url: string, timeoutMs = 10000): Promise<T> {
 export async function fetchAryaVidyaDiagnostics(): Promise<Record<string, any> | null> {
   try {
     const res = await fetch(`${ARYAVIDYA_API_BASE}/_diagnose`, {
-      headers: { Accept: "application/json" },
-    });
-    if (!res.ok) throw new Error(`Diagnostics HTTP ${res.status}`);
-    return (await res.json()) as Record<string, any>;
-  } catch (err: any) {
-    return { error: err?.message ?? "Diagnostics fetch failed" };
-  }
-}
-
-/**
- * Fetch a raw response from the vidcloud proxy with debug info.
- * Returns the response text and status, including upstream debug headers.
- * Used for diagnostics — not for normal content fetching.
- */
-export async function fetchVidcloudDiagnostics(): Promise<Record<string, any> | null> {
-  try {
-    const res = await fetch(`${VIDCLOUD_API_BASE}/_diagnose`, {
       headers: { Accept: "application/json" },
     });
     if (!res.ok) throw new Error(`Diagnostics HTTP ${res.status}`);
@@ -387,7 +357,7 @@ function normalizeTopic(t: any, index: number, subjectId?: string): ApiTopic {
  *   3. Fetch lectures per topic (paged).
  *   4. Deeply normalise the response to extract subjects, topics, lectures.
  *
- * Returns null on any failure (caller falls back to vidcloud or PiMaxer).
+ * Returns null on any failure.
  */
 export async function fetchAryaVidyaBatchContent(
   batchId: string
@@ -524,316 +494,6 @@ export async function fetchAryaVidyaSubjectContent(
   return { topics: ts, lectures };
 }
 
-// ---------------------------------------------------------------------------
-// Vidcloud API — fallback batch content fetcher
-// ---------------------------------------------------------------------------
-
-/**
- * Fetch the full content tree for a batch from the VIDCLOUD API.
- *
- * ULTRA-ADVANCED approach:
- *   1. Tries MANY endpoint patterns for the batch details endpoint.
- *   2. Deeply normalises the response to extract subjects, topics, lectures.
- *   3. If the batch endpoint only returns subjects (no nested topics/lectures),
- *      performs multi-stage fetching: subjects → topics per subject → lectures per topic.
- *
- * Returns null on any failure (caller falls back to PiMaxer or sample).
- */
-export async function fetchVidcloudBatchContent(
-  batchId: string
-): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
-  if (!getLiveEnabled()) return null;
-
-  // ---- Stage 1: Try MANY batch endpoint patterns (derived from SPA routes) ----
-  const batchEndpoints = [
-    `${VIDCLOUD_API_BASE}/batch/${batchId}`,
-    `${VIDCLOUD_API_BASE}/batches/${batchId}`,
-    `${VIDCLOUD_API_BASE}/batch?id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/_batch/${batchId}`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/details`,
-    `${VIDCLOUD_API_BASE}/batches/${batchId}/details`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/subjects`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/content`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/all`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/lessons`,
-    `${VIDCLOUD_API_BASE}/batches/${batchId}/subjects`,
-    `${VIDCLOUD_API_BASE}/batch?batch_id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/batches?id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/_batches/${batchId}`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/data`,
-    // PHP endpoint patterns (vidcloud uses PHP).
-    `${VIDCLOUD_API_BASE}/batch_details.php?id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/api.php?action=batch&id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/get_batch.php?id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/batch.php?id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/includes/api.php?action=batch&id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/ajax.php?action=batch&id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/functions.php?action=batch&id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/admin-ajax.php?action=batch&id=${batchId}`,
-    `${VIDCLOUD_API_BASE}/api/v1/batch/${batchId}`,
-    `${VIDCLOUD_API_BASE}/api/v2/batch/${batchId}`,
-    // Root-level (no /api/ prefix).
-    `${VIDCLOUD_ROOT_BASE}/batch/${batchId}`,
-    `${VIDCLOUD_ROOT_BASE}/batches/${batchId}`,
-    `${VIDCLOUD_ROOT_BASE}/batch.php?id=${batchId}`,
-    `${VIDCLOUD_ROOT_BASE}/batch_details.php?id=${batchId}`,
-    `${VIDCLOUD_ROOT_BASE}/api.php?action=batch&id=${batchId}`,
-  ];
-
-  let rawData: any = null;
-  for (const url of batchEndpoints) {
-    try {
-      const raw = await fetchJson<any>(url, 8000);
-      if (raw && !isEmptyResponse(raw)) {
-        rawData = raw;
-        break;
-      }
-    } catch {
-      // Try next endpoint pattern.
-    }
-  }
-  if (!rawData) return null;
-
-  // ---- Stage 2: Extract subjects from the response -----------------------
-  const rawSubjects: any[] | null = findSubjectsArray(rawData);
-  if (!rawSubjects || rawSubjects.length === 0) return null;
-
-  const subjects: ApiSubject[] = rawSubjects
-    .map((s) => normalizeSubject(s))
-    .filter((s) => s.id);
-  if (subjects.length === 0) return null;
-
-  // ---- Stage 3: Extract topics and lectures from the response -----------
-  const topics: Record<string, ApiTopic[]> = {};
-  const lectures: Record<string, ApiLecture[]> = {};
-
-  for (const subj of subjects) {
-    const rawSubj = rawSubjects.find(
-      (s) => String(s.id ?? s.subjectId ?? s.subject_id ?? s.sid ?? s._id) === subj.id
-    ) ?? rawSubjects[subjects.indexOf(subj)];
-
-    const rawTopics: any[] = findTopicsArray(rawSubj);
-    const ts: ApiTopic[] = rawTopics.map((t, i) => normalizeTopic(t, i, subj.id));
-    if (ts.length > 0) topics[subj.id] = ts;
-
-    for (const t of ts) {
-      const rawTopic = rawTopics.find(
-        (rt) => String(rt.id ?? rt.topicId ?? rt.topic_id ?? rt.tid ?? rt._id) === t.id
-      );
-      const rawLectures: any[] = findLecturesArray(rawTopic);
-      const ls: ApiLecture[] = rawLectures.map((l) => normalizeLecture(l)).filter((l) => l.id);
-      if (ls.length > 0) lectures[`${subj.id}__${t.id}`] = ls;
-    }
-  }
-
-  if (Object.keys(topics).length === 0) {
-    const multiStage = await fetchVidcloudMultiStage(batchId, subjects);
-    if (multiStage) {
-      if (Object.keys(multiStage.topics).length > 0) {
-        Object.assign(topics, multiStage.topics);
-        Object.assign(lectures, multiStage.lectures);
-      }
-    }
-  }
-
-  return { subjects, topics, lectures };
-}
-
-/**
- * Multi-stage fetch: fetch topics per subject, then lectures per topic.
- * Used when the batch endpoint only returns the subject list without
- * the full nested tree.
- */
-async function fetchVidcloudMultiStage(
-  batchId: string,
-  subjects: ApiSubject[]
-): Promise<{ topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
-  const topics: Record<string, ApiTopic[]> = {};
-  const lectures: Record<string, ApiLecture[]> = {};
-
-  for (const subj of subjects) {
-    const topicEndpoints = [
-      `${VIDCLOUD_API_BASE}/subject/${subj.id}/topics`,
-      `${VIDCLOUD_API_BASE}/subjects/${subj.id}/topics`,
-      `${VIDCLOUD_API_BASE}/subject/${subj.id}`,
-      `${VIDCLOUD_API_BASE}/subjects/${subj.id}`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/topics`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/chapters`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subjects/${subj.id}/topics`,
-      `${VIDCLOUD_API_BASE}/subject/${subj.id}/lessons`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/lessons`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}`,
-      `${VIDCLOUD_API_BASE}/subject_topics.php?id=${subj.id}`,
-      `${VIDCLOUD_API_BASE}/api.php?action=subject&id=${subj.id}`,
-      `${VIDCLOUD_API_BASE}/get_subject.php?id=${subj.id}`,
-      `${VIDCLOUD_API_BASE}/subject.php?id=${subj.id}`,
-      `${VIDCLOUD_ROOT_BASE}/subject/${subj.id}/topics`,
-      `${VIDCLOUD_ROOT_BASE}/subject/${subj.id}`,
-      `${VIDCLOUD_ROOT_BASE}/subject_topics.php?id=${subj.id}`,
-      `${VIDCLOUD_ROOT_BASE}/api.php?action=subject&id=${subj.id}`,
-    ];
-
-    let rawData: any = null;
-    for (const url of topicEndpoints) {
-      try {
-        const raw = await fetchJson<any>(url, 8000);
-        if (raw && !isEmptyResponse(raw)) {
-          rawData = raw;
-          break;
-        }
-      } catch {
-        // Try next endpoint.
-      }
-    }
-    if (!rawData) continue;
-
-    const rawTopics: any[] = findTopicsArray(rawData);
-    if (!rawTopics || rawTopics.length === 0) continue;
-
-    const ts: ApiTopic[] = rawTopics.map((t, i) => normalizeTopic(t, i, subj.id));
-    topics[subj.id] = ts;
-
-    for (const t of ts) {
-      const lectureEndpoints = [
-        `${VIDCLOUD_API_BASE}/topic/${t.id}/lectures`,
-        `${VIDCLOUD_API_BASE}/topics/${t.id}/lectures`,
-        `${VIDCLOUD_API_BASE}/topic/${t.id}/videos`,
-        `${VIDCLOUD_API_BASE}/topic/${t.id}`,
-        `${VIDCLOUD_API_BASE}/topics/${t.id}`,
-        `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/topic/${t.id}/lectures`,
-        `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/topic/${t.id}/videos`,
-        `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/content?tag=${encodeURIComponent(t.id)}`,
-        `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subj.id}/content?topicId=${encodeURIComponent(t.id)}`,
-        `${VIDCLOUD_API_BASE}/subject/${subj.id}/topic/${t.id}/lectures`,
-        `${VIDCLOUD_API_BASE}/subject/${subj.id}/topic/${t.id}/videos`,
-        `${VIDCLOUD_API_BASE}/subject/${subj.id}/content?tag=${encodeURIComponent(t.id)}`,
-        `${VIDCLOUD_API_BASE}/topic_content.php?id=${t.id}`,
-        `${VIDCLOUD_API_BASE}/api.php?action=topic&id=${t.id}`,
-        `${VIDCLOUD_API_BASE}/get_topic.php?id=${t.id}`,
-        `${VIDCLOUD_API_BASE}/topic.php?id=${t.id}`,
-        `${VIDCLOUD_ROOT_BASE}/topic/${t.id}/lectures`,
-        `${VIDCLOUD_ROOT_BASE}/topic/${t.id}`,
-        `${VIDCLOUD_ROOT_BASE}/topic_content.php?id=${t.id}`,
-        `${VIDCLOUD_ROOT_BASE}/api.php?action=topic&id=${t.id}`,
-      ];
-
-      let rawLectures: any[] = [];
-      for (const url of lectureEndpoints) {
-        try {
-          const raw = await fetchJson<any>(url, 8000);
-          if (raw && !isEmptyResponse(raw)) {
-            const found = findLecturesArray(raw);
-            if (found && found.length > 0) {
-              rawLectures = found;
-              break;
-            }
-          }
-        } catch {
-          // Try next endpoint.
-        }
-      }
-
-      const ls: ApiLecture[] = rawLectures.map((l) => normalizeLecture(l)).filter((l) => l.id);
-      if (ls.length > 0) lectures[`${subj.id}__${t.id}`] = ls;
-    }
-  }
-
-  if (Object.keys(topics).length === 0) return null;
-  return { topics, lectures };
-}
-
-/**
- * Fetch the full content tree (topics + lectures) for a single subject
- * from the vidcloud API. Uses multi-stage fetching: subject → topics → lectures.
- * Returns null on failure.
- */
-export async function fetchVidcloudSubjectContent(
-  batchId: string,
-  subjectId: string
-): Promise<{ topics: ApiTopic[]; lectures: Record<string, ApiLecture[]> } | null> {
-  if (!getLiveEnabled()) return null;
-
-  const topicEndpoints = [
-    `${VIDCLOUD_API_BASE}/subject/${subjectId}/topics`,
-    `${VIDCLOUD_API_BASE}/subjects/${subjectId}/topics`,
-    `${VIDCLOUD_API_BASE}/subject/${subjectId}`,
-    `${VIDCLOUD_API_BASE}/subjects/${subjectId}`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/topics`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/chapters`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/subjects/${subjectId}/topics`,
-    `${VIDCLOUD_API_BASE}/subject/${subjectId}/lessons`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/lessons`,
-    `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}`,
-    `${VIDCLOUD_API_BASE}/subject_topics.php?id=${subjectId}`,
-    `${VIDCLOUD_API_BASE}/api.php?action=subject&id=${subjectId}`,
-    `${VIDCLOUD_API_BASE}/get_subject.php?id=${subjectId}`,
-    `${VIDCLOUD_API_BASE}/subject.php?id=${subjectId}`,
-  ];
-
-  let rawData: any = null;
-  for (const url of topicEndpoints) {
-    try {
-      const raw = await fetchJson<any>(url, 8000);
-      if (raw && !isEmptyResponse(raw)) {
-        rawData = raw;
-        break;
-      }
-    } catch {
-      // Try next endpoint.
-    }
-  }
-  if (!rawData) return null;
-
-  const rawTopics: any[] = findTopicsArray(rawData);
-  if (!rawTopics || rawTopics.length === 0) return null;
-
-  const ts: ApiTopic[] = rawTopics.map((t, i) => normalizeTopic(t, i, subjectId));
-  const lectures: Record<string, ApiLecture[]> = {};
-
-  for (const t of ts) {
-    const lectureEndpoints = [
-      `${VIDCLOUD_API_BASE}/topic/${t.id}/lectures`,
-      `${VIDCLOUD_API_BASE}/topics/${t.id}/lectures`,
-      `${VIDCLOUD_API_BASE}/topic/${t.id}/videos`,
-      `${VIDCLOUD_API_BASE}/topic/${t.id}`,
-      `${VIDCLOUD_API_BASE}/topics/${t.id}`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/topic/${t.id}/lectures`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/topic/${t.id}/videos`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/content?tag=${encodeURIComponent(t.id)}`,
-      `${VIDCLOUD_API_BASE}/batch/${batchId}/subject/${subjectId}/content?topicId=${encodeURIComponent(t.id)}`,
-      `${VIDCLOUD_API_BASE}/subject/${subjectId}/topic/${t.id}/lectures`,
-      `${VIDCLOUD_API_BASE}/subject/${subjectId}/topic/${t.id}/videos`,
-      `${VIDCLOUD_API_BASE}/subject/${subjectId}/content?tag=${encodeURIComponent(t.id)}`,
-      `${VIDCLOUD_API_BASE}/topic_content.php?id=${t.id}`,
-      `${VIDCLOUD_API_BASE}/api.php?action=topic&id=${t.id}`,
-      `${VIDCLOUD_API_BASE}/get_topic.php?id=${t.id}`,
-      `${VIDCLOUD_API_BASE}/topic.php?id=${t.id}`,
-    ];
-
-    let rawLectures: any[] = [];
-    for (const url of lectureEndpoints) {
-      try {
-        const raw = await fetchJson<any>(url, 8000);
-        if (raw && !isEmptyResponse(raw)) {
-          const found = findLecturesArray(raw);
-          if (found && found.length > 0) {
-            rawLectures = found;
-            break;
-          }
-        }
-      } catch {
-        // Try next endpoint.
-      }
-    }
-
-    const ls: ApiLecture[] = rawLectures.map((l) => normalizeLecture(l)).filter((l) => l.id);
-    if (ls.length > 0) lectures[`${subjectId}__${t.id}`] = ls;
-  }
-
-  return { topics: ts, lectures };
-}
-
-// ---------------------------------------------------------------------------
 // PiMaxer API — fallback content fetchers
 // ---------------------------------------------------------------------------
 
@@ -938,8 +598,8 @@ export function buildAryaVidyaStreamUrl(streamUrl: string): string {
 
 /**
  * Fetch the full content tree for a batch: subjects → chapters → lectures.
- * Tries AryaVidya API first (PRIMARY — XOR gateway, breaks bot protection),
- * then vidcloud (FALLBACK), then PiMaxer (FALLBACK).
+ * AryaVidya API is the SOLE source (XOR gateway, breaks bot protection).
+ * PiMaxer is kept only as a last-resort fallback.
  * Returns null if all sources fail.
  */
 export async function fetchFullBatchContent(
@@ -947,19 +607,13 @@ export async function fetchFullBatchContent(
 ): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // Try AryaVidya API first — PRIMARY source with the XOR gateway.
+  // Try AryaVidya API — SOLE source with the XOR gateway.
   const aryavidyaContent = await fetchAryaVidyaBatchContent(batchId);
   if (aryavidyaContent && aryavidyaContent.subjects.length > 0) {
     return aryavidyaContent;
   }
 
-  // Fall back to vidcloud API.
-  const vidcloudContent = await fetchVidcloudBatchContent(batchId);
-  if (vidcloudContent && vidcloudContent.subjects.length > 0) {
-    return vidcloudContent;
-  }
-
-  // Fall back to PiMaxer API.
+  // Last-resort fallback: PiMaxer API.
   const subjects = await fetchBatchSubjects(batchId);
   if (!subjects || subjects.length === 0) return null;
 
@@ -996,24 +650,7 @@ export async function isApiOnline(): Promise<boolean> {
       clearTimeout(timer);
     }
   } catch {
-    // AryaVidya unreachable — try vidcloud.
-  }
-
-  // Check vidcloud API.
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
-    try {
-      const res = await fetch(`${VIDCLOUD_API_BASE}/_token`, {
-        signal: ctrl.signal,
-        headers: { Accept: "application/json" },
-      });
-      if (res.status < 500) return true;
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    // vidcloud unreachable — try PiMaxer.
+    // AryaVidya unreachable — try PiMaxer.
   }
 
   // Check PiMaxer API.

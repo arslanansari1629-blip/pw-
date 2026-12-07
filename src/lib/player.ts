@@ -1,20 +1,15 @@
 /**
  * Build video player URLs for lecture playback.
  *
- * Two player formats are supported:
+ * AryaVidya (stream.aryavidya.cc) is the SOLE content source. Vidcloud has
+ * been fully removed.
  *
- * 1. vidcloud.eu.org/play.php — the primary format. Includes the DIRECT
- *    video stream URL (video_url, a CloudFront MPEG-DASH .mpd manifest).
- *    This enables native DASH playback through the /api/video/* proxy
- *    (avoids CloudFront CORS on the browser).
+ * The AryaVidya video resolve endpoint returns a signed m3u8 URL hosted on
+ * testwave.cc / pw.live / aryavidya.cc. The browser plays it via hls.js
+ * through the /api/aryavidya/stream proxy (bypassing CORS).
  *
- *    URL contract (all query parameters):
- *      batch_id, program_id, subject_id, topic_id, video_id, typeId,
- *      video_url, video_name, video_img, video_type, play_type
- *
- * 2. nexuslearnings.ai.studio/pw/player — fallback format (when the API
- *    returns only the nexuslearnings fields, no direct video_url).
- *    Embedded as an iframe.
+ * nexuslearnings.ai.studio/pw/player — kept as a fallback player format
+ * when AryaVidya resolve fails (embedded as an iframe).
  *
  *    URL contract:
  *      bid, sid, vid, tid, subject_slug, topic_slug, title, batchId,
@@ -24,7 +19,6 @@
 
 import type { Lecture } from "../data/catalog";
 
-const VIDCLOUD_BASE = "https://vidcloud.eu.org/play.php";
 const NEXUS_BASE = "https://nexuslearnings.ai.studio/pw/player";
 const ARYAVIDYA_STREAM_BASE = "/api/aryavidya/stream";
 const ARYAVIDYA_RESOLVE_BASE = "/api/aryavidya/resolve";
@@ -37,35 +31,8 @@ export interface PlayerUrlParams {
 }
 
 /**
- * Build the vidcloud.eu.org player URL — the primary player format.
- * Uses the direct video_url (CloudFront DASH .mpd) when available.
- */
-export function buildVidcloudUrl({
-  batchId,
-  lecture,
-}: PlayerUrlParams): string | null {
-  // Require the direct video stream URL to use the vidcloud player.
-  if (!lecture.video_url) return null;
-
-  const params = new URLSearchParams({
-    batch_id: lecture.batch_id ?? batchId,
-    program_id: lecture.program_id ?? "",
-    subject_id: lecture.subjectId ?? "",
-    topic_id: lecture.topicId ?? "",
-    video_id: lecture.videoId ?? lecture.id,
-    typeId: lecture.typeId ?? "",
-    video_url: lecture.video_url,
-    video_name: lecture.video_name ?? lecture.title,
-    video_img: lecture.video_img ?? lecture.image ?? "",
-    video_type: lecture.video_type ?? "new",
-    play_type: lecture.play_type ?? "Lecture",
-  });
-  return `${VIDCLOUD_BASE}?${params.toString()}`;
-}
-
-/**
  * Build the nexuslearnings.ai.studio player URL — fallback format.
- * Used when the API doesn't return a direct video_url.
+ * Used when the API doesn't return a direct video_url or AryaVidya resolve fails.
  */
 export function buildNexusUrl({
   batchId,
@@ -106,28 +73,10 @@ export function buildNexusUrl({
 }
 
 /**
- * Build the proxied video stream URL for native DASH playback.
- * The browser fetches /api/video/* which the Cloudflare Worker forwards
- * to the CloudFront .mpd URL server-side, bypassing CloudFront CORS.
- *
- * The proxy preserves the path suffix (e.g. master.mpd → /api/video/master.mpd)
- * and forwards all query params so DASH segment requests work correctly.
- */
-export function buildProxiedVideoUrl(videoUrl: string): string {
-  try {
-    const u = new URL(videoUrl);
-    // Replace the origin with our same-origin proxy path, keeping path + query.
-    return `/api/video${u.pathname}${u.search}`;
-  } catch {
-    return videoUrl;
-  }
-}
-
-/**
  * Build the AryaVidya proxied HLS stream URL.
  * The AryaVidya resolve endpoint returns a signed m3u8 URL hosted on
  * testwave.cc / pw.live / aryavidya.cc. This proxies it through the
- * Cloudflare Worker (/api/aryavidya/stream?u=<signed_url>) so the
+ * serverless proxy (/api/aryavidya/stream?u=<signed_url>) so the
  * browser can play it without CORS issues.
  */
 export function buildAryaVidyaStreamUrl(streamUrl: string): string {
@@ -135,8 +84,8 @@ export function buildAryaVidyaStreamUrl(streamUrl: string): string {
 }
 
 /**
- * Build the AryaVidya resolve URL. The Worker will solve the challenge,
- * PoW, and decrypt the payload to return a signed m3u8 stream URL.
+ * Build the AryaVidya resolve URL. The serverless proxy will solve the
+ * challenge, PoW, and decrypt the payload to return a signed m3u8 stream URL.
  */
 export function buildAryaVidyaResolveUrl(videoId: string, batchId: string): string {
   return `${ARYAVIDYA_RESOLVE_BASE}?video_id=${encodeURIComponent(videoId)}&batch_id=${encodeURIComponent(batchId)}`;

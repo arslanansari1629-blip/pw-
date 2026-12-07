@@ -17,9 +17,9 @@ export type LectureType = "video" | "notes" | "dpp";
 import { nexusBatches, type NexusBatch } from "./nexusBatches";
 import {
   fetchFullBatchContent,
+  fetchAryaVidyaSubjectContent,
   fetchSubjectTopics,
   fetchTopicLectures,
-  fetchVidcloudSubjectContent,
   type ApiSubject,
   type ApiTopic,
   type ApiLecture,
@@ -265,7 +265,8 @@ export function getBatch(id: string): Batch {
 
 /**
  * Fetch a single subject's content live from the API.
- * Tries vidcloud first (PRIMARY — has direct video URLs), then PiMaxer.
+ * Tries AryaVidya first (PRIMARY — XOR gateway, breaks bot protection),
+ * then PiMaxer as fallback.
  * If both APIs fail, throws an error — the page shows an error state.
  * There is NO sample content fallback.
  *
@@ -276,11 +277,11 @@ export async function getSubjectLive(
   subjectId: string,
   name: string
 ): Promise<Subject> {
-  // Try vidcloud first for the full subject content (topics + lectures).
-  const vidcloudContent = await fetchVidcloudSubjectContent(batchId, subjectId);
-  if (vidcloudContent && vidcloudContent.topics.length > 0) {
-    const chapters: Chapter[] = vidcloudContent.topics.map((t) => {
-      const ls = vidcloudContent.lectures[`${subjectId}__${t.id}`] ?? [];
+  // Try AryaVidya first for the full subject content (topics + lectures).
+  const aryavidyaContent = await fetchAryaVidyaSubjectContent(batchId, subjectId);
+  if (aryavidyaContent && aryavidyaContent.topics.length > 0) {
+    const chapters: Chapter[] = aryavidyaContent.topics.map((t) => {
+      const ls = aryavidyaContent.lectures[`${subjectId}__${t.id}`] ?? [];
       return {
         id: t.id,
         name: t.name,
