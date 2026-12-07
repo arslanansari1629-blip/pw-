@@ -348,96 +348,86 @@ async function aryavidyaKhazana(batchId: string): Promise<Response> {
 }
 
 /**
- * Extract the obfuscated b12mb string table from script.js.
- * The SPA uses b12mb[b12mb.Pfheb(865)] to access API path strings.
- * This finds the b12mb object definition and extracts ALL string values,
- * then filters for API-path-like strings (khazana/batch/material/v1/v3).
+ * Extract API paths from obfuscated script.js by XOR-decoding all string literals.
+ * The SPA decoder does: encoded[i] ^ key[i % key.length] — same XOR as the gateway.
+ * Fetches the 1.5MB JS, extracts string literals 15+ chars, XOR-decodes each,
+ * and filters for API-path-like results. Efficient to avoid Error 1102.
  */
 async function khazanaDiscover(): Promise<Response> {
-  const report: any = { objectFound: false, stringValues: [], apiPathStrings: [], b12mbContext: [] };
+  const report: any = { jsLength: 0, totalStrings: 0, decodedApiPaths: [], sampleDecoded: [], gatewayRefs: [] };
+  const XOR_KEY = "fgsbhv235793853rifjb";
+
+  function xorDecode(str: string): string {
+    const out: number[] = [];
+    for (let i = 0; i < str.length; i++) {
+      out.push(str.charCodeAt(i) ^ XOR_KEY.charCodeAt(i % XOR_KEY.length));
+    }
+    return String.fromCharCode(...out);
+  }
 
   try {
-    // Fetch the main script.js
     const jsRes = await fetch(`${ARYAVIDYA_BASE}/assets/js/script.js?v=1794639759`, {
       headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile" },
       redirect: "follow",
     });
     if (!jsRes.ok) {
-      report.error = `JS fetch failed: HTTP ${jsRes.status}`;
+      report.error = `HTTP ${jsRes.status}`;
       return corsResponse(200, JSON.stringify(report, null, 2));
     }
     const js = await jsRes.text();
     report.jsLength = js.length;
 
-    // Find b12mb object definition: b12mb={ or b12mb = {
-    const objStart = js.search(/b12mb\s*=\s*\{/);
-    if (objStart === -1) {
-      report.error = "b12mb object definition not found";
-      // Fallback: search for b12mb occurrences and extract context
-      let idx = 0;
-      while (report.b12mbContext.length < 10) {
-        const i = js.indexOf("b12mb", idx);
-        if (i === -1) break;
-        report.b12mbContext.push(js.slice(Math.max(0, i - 50), Math.min(js.length, i + 200)));
-        idx = i + 1;
-      }
-      return corsResponse(200, JSON.stringify(report, null, 2));
-    }
-
-    report.objectFound = true;
-    report.objectStart = objStart;
-
-    // Extract the object using balanced-brace counting
-    const braceStart = js.indexOf("{", objStart);
-    let depth = 0;
-    let braceEnd = braceStart;
-    for (let i = braceStart; i < Math.min(js.length, braceStart + 100000); i++) {
-      if (js[i] === "{") depth++;
-      else if (js[i] === "}") {
-        depth--;
-        if (depth === 0) {
-          braceEnd = i;
-          break;
-        }
+    // Search for gateway reference patterns (how the SPA calls the API)
+    const gatewayPatterns = ["arshya", "index.php", "metaData", "type=contents", "contents", "fetch("];
+    for (const gp of gatewayPatterns) {
+      const idx = js.toLowerCase().indexOf(gp.toLowerCase());
+      if (idx !== -1) {
+        const start = Math.max(0, idx - 100);
+        const end = Math.min(js.length, idx + 200);
+        report.gatewayRefs.push({ pattern: gp, context: js.slice(start, end) });
       }
     }
-    const objText = js.slice(braceStart, braceEnd + 1);
-    report.objectLength = objText.length;
 
-    // Extract ALL string values from the object
-    // Match: "value" or 'value' or `value`
-    const stringRegex = /(?:["'`])((?:[^"'`\\]|\\.){1,300})(?:["'`])/g;
+    // Extract all string literals 15+ chars (API paths are typically 20+ chars)
+    // Use a simple regex to find quoted strings
+    const stringRegex = /["'`]([^"'`\\]{15,300})["'`]/g;
     let m: RegExpExecArray | null;
-    while ((m = stringRegex.exec(objText)) !== null) {
-      const val = m[1];
-      report.stringValues.push(val);
-      // Filter for API-path-like strings
-      if (val.startsWith("/") && val.length < 200 &&
-          (val.includes("khazana") || val.includes("batch") || val.includes("subject") ||
-           val.includes("material") || val.includes("content") || val.includes("v1") ||
-           val.includes("v3") || val.includes("service") || val.includes("topic") ||
-           val.includes("chapter") || val.includes("study") || val.includes("resource"))) {
-        report.apiPathStrings.push(val);
-      }
+    let count = 0;
+    const seen = new Set<string>();
+
+    while ((m = stringRegex.exec(js)) !== null && count < 2000) {
+      const raw = m[1];
+      count++;
+
+      // Quick filter: skip strings that are obviously JS (contain keywords, =, ;, etc.)
+      if (raw.includes("function") || raw.includes("var ") || raw.includes("const ") ||
+          raw.includes("return ") || raw.includes("==") || raw.includes("=>")) continue;
+
+      try {
+        const decoded = xorDecode(raw);
+        // Check if decoded looks like an API path
+        if (decoded.startsWith("/") && decoded.length < 200 && decoded.length > 3 &&
+            (decoded.includes("khazana") || decoded.includes("batch") ||
+             decoded.includes("subject") || decoded.includes("material") ||
+             decoded.includes("content") || decoded.includes("v1") || decoded.includes("v3") ||
+             decoded.includes("service") || decoded.includes("topic") ||
+             decoded.includes("chapter") || decoded.includes("study") ||
+             decoded.includes("resource") || decoded.includes("schedule") ||
+             decoded.includes("contents"))) {
+          if (!seen.has(decoded)) {
+            seen.add(decoded);
+            report.decodedApiPaths.push(decoded);
+          }
+        }
+        // Also keep some sample decoded strings for debugging
+        if (report.sampleDecoded.length < 20 && decoded.length > 3 && decoded.length < 100) {
+          report.sampleDecoded.push({ raw: raw.slice(0, 40), decoded });
+        }
+      } catch { /* skip */ }
     }
 
-    // Also extract all string values from the entire JS that look like API paths
-    // (in case the string table is built differently)
-    const fullStringRegex = /["'`](\/(?:v[13]|batch-service)\/[^"'`]{1,150}|\/[^"'`]*khazana[^"'`]{0,100}|\/[^"'`]*batch[^"'`]*\/[^"'`]*material[^"'`]*)[^"'`]{0,50}["'`]/g;
-    while ((m = fullStringRegex.exec(js)) !== null) {
-      const val = m[1];
-      if (!report.apiPathStrings.includes(val) && val.length < 200) {
-        report.apiPathStrings.push(val);
-      }
-    }
-
-    // Deduplicate
-    report.apiPathStrings = [...new Set(report.apiPathStrings)];
-    report.stringValues = [...new Set(report.stringValues)];
-
-    // Limit output size
-    report.stringValues = report.stringValues.slice(0, 200);
-    report.apiPathStrings = report.apiPathStrings.slice(0, 50);
+    report.totalStrings = count;
+    report.decodedApiPaths = report.decodedApiPaths.slice(0, 50);
   } catch (err: any) {
     report.error = err?.message ?? "discovery failed";
   }
