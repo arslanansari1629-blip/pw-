@@ -172,60 +172,6 @@ function findSubjectsArray(obj: any, depth = 0): any[] | null {
   return null;
 }
 
-/**
- * Find topics/chapters array within a subject object.
- */
-function findTopicsArray(subject: any, depth = 0): any[] {
-  if (!subject || depth > 5) return [];
-  const topicKeys = ["topics", "chapters", "topics_list", "chapter_list", "topicList", "chaptersList", "units"];
-  for (const key of topicKeys) {
-    if (Array.isArray(subject[key])) return subject[key];
-  }
-  for (const key of Object.keys(subject)) {
-    const val = subject[key];
-    if (val && typeof val === "object" && !Array.isArray(val)) {
-      const found = findTopicsArray(val, depth + 1);
-      if (found.length > 0) return found;
-    }
-    if (Array.isArray(val)) {
-      if (val.length > 0 && val[0] && (val[0].topics || val[0].chapters || val[0].name || val[0].title || val[0].lectures)) {
-        return val;
-      }
-    }
-  }
-  return [];
-}
-
-/**
- * Find lectures/videos array within a topic object.
- */
-function findLecturesArray(topic: any, depth = 0): any[] {
-  if (!topic || depth > 5) return [];
-  const lectureKeys = [
-    "lectures", "videos", "lecture_list", "video_list", "lectureList",
-    "videoList", "contents", "videos_list", "content_list", "items", "playlist",
-    "schedules", "schedule",
-  ];
-  for (const key of lectureKeys) {
-    if (Array.isArray(topic[key]) && topic[key].length > 0) return topic[key];
-  }
-  for (const key of Object.keys(topic)) {
-    const val = topic[key];
-    if (val && typeof val === "object" && !Array.isArray(val)) {
-      const found = findLecturesArray(val, depth + 1);
-      if (found.length > 0) return found;
-    }
-    if (Array.isArray(val) && val.length > 0 && val[0]) {
-      const item = val[0];
-      if (item.video_url || item.video_name || item.title || item.name || item.duration || item.lecture_title || item.videoDetails) {
-        return val;
-      }
-    }
-  }
-  return [];
-}
-
-/** Recursively find videoDetails.findKey entries in a lecture node. */
 function extractFindKey(node: any, out: { findKey: string; name: string }): boolean {
   if (!node) return false;
   if (Array.isArray(node)) {
@@ -245,6 +191,7 @@ function extractFindKey(node: any, out: { findKey: string; name: string }): bool
   }
   return false;
 }
+
 
 /** Check if a response object is effectively empty. */
 function isEmptyResponse(data: any): boolean {
@@ -367,88 +314,46 @@ export async function fetchAryaVidyaBatchContent(
 ): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // ---- Stage 1: Fetch batch details → subjects ----
-  let rawData: any = null;
+  // Use the ultra-advanced unified content endpoint that walks the
+  // FULL tree (batch → subjects → topics → lectures) in one optimized call.
   try {
-    rawData = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/batch/${batchId}`, 8000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/full/${batchId}`, 15000);
+    if (!raw || isEmptyResponse(raw)) return null;
+
+    // The worker returns { subjects, topics, lectures, totalSubjects, ... }
+    const rawSubjects: any[] = Array.isArray(raw.subjects) ? raw.subjects : [];
+    if (rawSubjects.length === 0) return null;
+
+    const subjects: ApiSubject[] = rawSubjects
+      .map((s) => normalizeSubject(s))
+      .filter((s) => s.id);
+    if (subjects.length === 0) return null;
+
+    const topics: Record<string, ApiTopic[]> = {};
+    const lectures: Record<string, ApiLecture[]> = {};
+
+    // Map worker's topics map to ApiTopic[]
+    if (raw.topics && typeof raw.topics === "object") {
+      for (const [sid, ts] of Object.entries(raw.topics)) {
+        if (Array.isArray(ts)) {
+          topics[sid] = ts.map((t: any, i: number) => normalizeTopic(t, i, sid));
+        }
+      }
+    }
+
+    // Map worker's lectures map to ApiLecture[]
+    if (raw.lectures && typeof raw.lectures === "object") {
+      for (const [key, ls] of Object.entries(raw.lectures)) {
+        if (Array.isArray(ls)) {
+          lectures[key] = ls.map((l: any) => normalizeLecture(l)).filter((l: ApiLecture) => l.id);
+        }
+      }
+    }
+
+    return { subjects, topics, lectures };
   } catch {
     return null;
   }
-  if (!rawData || isEmptyResponse(rawData)) return null;
-
-  const rawSubjects: any[] | null = findSubjectsArray(rawData);
-  if (!rawSubjects || rawSubjects.length === 0) return null;
-
-  const subjects: ApiSubject[] = rawSubjects
-    .map((s) => normalizeSubject(s))
-    .filter((s) => s.id);
-  if (subjects.length === 0) return null;
-
-  // ---- Stage 2: Fetch topics per subject ----
-  const topics: Record<string, ApiTopic[]> = {};
-  const lectures: Record<string, ApiLecture[]> = {};
-
-  // ---- Stage 2: Fetch topics for ALL subjects in parallel ----
-  const topicResults = await Promise.all(
-    subjects.map(async (subj) => {
-      const rawSubj = rawSubjects.find(
-        (s) => String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid) === subj.id
-      ) ?? rawSubjects[subjects.indexOf(subj)];
-
-      const rawTopics: any[] = findTopicsArray(rawSubj);
-      const ts: ApiTopic[] = rawTopics.map((t, i) => normalizeTopic(t, i, subj.id));
-
-      if (ts.length === 0) {
-        const fetchedTopics = await fetchAryaVidyaTopics(batchId, subj.id);
-        if (fetchedTopics) ts.push(...fetchedTopics);
-      }
-      return { subjectId: subj.id, topics: ts };
-    })
-  );
-
-  for (const tr of topicResults) {
-    if (tr.topics.length > 0) topics[tr.subjectId] = tr.topics;
-  }
-
-  // ---- Stage 3: Fetch lectures for ALL topics across ALL subjects in parallel ----
-  const allLectureTasks: Array<{ key: string; lectures: ApiLecture[] }> = [];
-  await Promise.all(
-    topicResults.map(async (tr) => {
-      const subj = subjects.find((s) => s.id === tr.subjectId);
-      const rawSubj = rawSubjects.find(
-        (s) => String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid) === tr.subjectId
-      ) ?? rawSubjects[subjects.indexOf(subj!)];
-
-      await Promise.all(
-        tr.topics.map(async (t) => {
-          let rawLectures: any[] = [];
-          const rawTopics: any[] = findTopicsArray(rawSubj);
-          if (rawTopics.length > 0) {
-            const rawTopic = rawTopics.find(
-              (rt) => String(rt._id ?? rt.id ?? rt.topicId ?? rt.topic_id ?? rt.tid) === t.id
-            );
-            rawLectures = findLecturesArray(rawTopic);
-          }
-
-          if (rawLectures.length === 0) {
-            const fetchedLectures = await fetchAryaVidyaLectures(batchId, tr.subjectId, t.id);
-            if (fetchedLectures) rawLectures = fetchedLectures;
-          }
-
-          const ls: ApiLecture[] = rawLectures
-            .map((l) => normalizeLecture(l, tr.subjectId, t.id))
-            .filter((l) => l.id);
-          if (ls.length > 0) allLectureTasks.push({ key: `${tr.subjectId}__${t.id}`, lectures: ls });
-        })
-      );
-    })
-  );
-
-  for (const task of allLectureTasks) {
-    lectures[task.key] = task.lectures;
-  }
-
-  return { subjects, topics, lectures };
 }
 
 /** Fetch topics for a subject from the AryaVidya gateway. */

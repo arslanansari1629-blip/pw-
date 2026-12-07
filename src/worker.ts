@@ -217,6 +217,186 @@ async function aryavidyaTopicLectures(batchId: string, subjectId: string, topicI
   }
 }
 
+/**
+ * Ultra-advanced unified content fetcher.
+ * Walks the FULL AryaVidya content tree in one optimized call:
+ *   batch → subjects → topics → lectures
+ *
+ * Uses parallel fetching with a concurrency limiter to stay within
+ * Worker resource limits. Deeply normalizes responses to extract
+ * subjects, topics, and lectures from any response shape.
+ * Never throws — returns empty arrays if all patterns fail.
+ */
+async function aryavidyaFullContent(batchId: string): Promise<Response> {
+  const MAX_CONCURRENCY = 5;
+
+  async function mapLimit<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = [];
+    for (let i = 0; i < arr.length; i += limit) {
+      const batch = arr.slice(i, i + limit);
+      results.push(...await Promise.all(batch.map(fn)));
+    }
+    return results;
+  }
+
+  // Extract array from any response shape
+  function extractArray(data: any, keys: string[]): any[] {
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    for (const k of keys) {
+      if (Array.isArray(data[k])) return data[k];
+    }
+    return [];
+  }
+
+  try {
+    // ---- Stage 1: Fetch batch details → subjects ----
+    let batchData: any;
+    try {
+      batchData = await aryavidyaGatewayGet(`/v3/batches/${batchId}/details`);
+    } catch {
+      return corsResponse(200, JSON.stringify({ subjects: [], topics: {}, lectures: {}, error: "batch_details_failed" }));
+    }
+
+    const subjects = extractArray(batchData, ["subjects", "list", "data", "items"]);
+    if (subjects.length === 0) {
+      return corsResponse(200, JSON.stringify({ subjects: [], topics: {}, lectures: {}, error: "no_subjects" }));
+    }
+
+    // Normalize subjects
+    const normalizedSubjects = subjects.map((s: any) => ({
+      id: String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid ?? ""),
+      name: String(s.subject ?? s.name ?? s.subjectName ?? s.title ?? s.subject_name ?? "Unknown"),
+      icon: s.icon ?? s.image ?? s.subjectIcon ?? "",
+      lectureCount: s.lectureCount ?? s.lecture_count ?? s.videos ?? 0,
+      chapterCount: s.chapterCount ?? s.chapter_count ?? s.chapters ?? 0,
+    })).filter((s: any) => s.id);
+
+    // ---- Stage 2: Fetch topics for ALL subjects in parallel ----
+    const topicResults = await mapLimit(normalizedSubjects, MAX_CONCURRENCY, async (subj: any) => {
+      let topics: any[] = [];
+
+      // Try topics endpoint
+      try {
+        const raw = await aryavidyaGatewayGet(
+          `/v1/batches/${batchId}/subject/${subj.id}/topics?page=1&limit=50`
+        );
+        topics = extractArray(raw, ["topics", "list", "data", "chapters", "items"]);
+      } catch { /* try next */ }
+
+      // If no topics from dedicated endpoint, try extracting from batch data
+      if (topics.length === 0) {
+        const rawSubj = subjects.find((s: any) =>
+          String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid) === subj.id
+        );
+        topics = extractArray(rawSubj, ["topics", "chapters", "list", "contents", "items"]);
+      }
+
+      // Normalize topics
+      const normalizedTopics = topics.map((t: any, i: number) => ({
+        id: String(t._id ?? t.id ?? t.topicId ?? t.topic_id ?? t.tid ?? t.chapterId ?? `${subj.id}-t${i}`),
+        name: String(t.name ?? t.title ?? t.topicName ?? t.chapterName ?? `Chapter ${i + 1}`),
+        lectureCount: t.lectureCount ?? t.lecture_count ?? t.lectures ?? t.videoCount ?? 0,
+        order: t.order ?? t.index ?? t.sort ?? t.position ?? i,
+      }));
+
+      return { subjectId: subj.id, topics: normalizedTopics };
+    });
+
+    const topicsMap: Record<string, any[]> = {};
+    for (const tr of topicResults) {
+      if (tr.topics.length > 0) topicsMap[tr.subjectId] = tr.topics;
+    }
+
+    // ---- Stage 3: Fetch lectures for ALL topics across ALL subjects in parallel ----
+    const lectureTasks: Array<{ key: string; lectures: any[] }> = [];
+    await mapLimit(topicResults, MAX_CONCURRENCY, async (tr) => {
+      await mapLimit(tr.topics, MAX_CONCURRENCY, async (t) => {
+        let lectures: any[] = [];
+
+        // Try batch-service schedules endpoint
+        try {
+          const raw = await aryavidyaGatewayGet(
+            `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${tr.subjectId}/contents?skip=0&limit=50&contentType=LECTURES&contentFilter=ALL&tagId=${t.id}`
+          );
+          lectures = extractArray(raw, ["lectures", "contents", "items", "data", "schedules"]);
+        } catch { /* try next */ }
+
+        // Also try extracting from topic data
+        if (lectures.length === 0) {
+          const rawSubj = subjects.find((s: any) =>
+            String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid) === tr.subjectId
+          );
+          const rawTopics = extractArray(rawSubj, ["topics", "chapters", "list", "contents", "items"]);
+          const rawTopic = rawTopics.find((rt: any) =>
+            String(rt._id ?? rt.id ?? rt.topicId ?? rt.topic_id ?? rt.tid) === t.id
+          );
+          lectures = extractArray(rawTopic, ["lectures", "contents", "videos", "items", "schedules"]);
+        }
+
+        // Normalize lectures
+        const normalizedLectures = lectures.map((l: any) => ({
+          id: String(l._id ?? l.id ?? l.scheduleId ?? l.schedule_id ?? l.lectureId ?? l.lecture_id ?? `${tr.subjectId}__${t.id}__${Date.now()}`),
+          title: String(l.title ?? l.name ?? l.videoName ?? l.video_name ?? l.lectureName ?? `Lecture ${lectures.indexOf(l) + 1}`),
+          duration: l.duration ?? l.videoDuration ?? l.video_duration ?? l.time ?? "",
+          contentType: String(l.contentType ?? l.content_type ?? l.type ?? l.lectureType ?? l.lecture_type ?? "video").toLowerCase(),
+          videoId: l.videoId ?? l.video_id ?? l.id ?? "",
+          subjectId: tr.subjectId,
+          topicId: t.id,
+          batch_id: batchId,
+          findKey: l.findKey ?? l.find_key ?? l.key ?? "",
+          poster: l.poster ?? l.image ?? l.video_img ?? l.videoImg ?? "",
+          is_live: l.is_live ?? l.isLive ?? false,
+        })).filter((l: any) => l.id);
+
+        if (normalizedLectures.length > 0) {
+          lectureTasks.push({ key: `${tr.subjectId}__${t.id}`, lectures: normalizedLectures });
+        }
+      });
+    });
+
+    const lecturesMap: Record<string, any[]> = {};
+    for (const task of lectureTasks) {
+      lecturesMap[task.key] = task.lectures;
+    }
+
+    return corsResponse(200, JSON.stringify({
+      subjects: normalizedSubjects,
+      topics: topicsMap,
+      lectures: lecturesMap,
+      totalSubjects: normalizedSubjects.length,
+      totalTopics: Object.values(topicsMap).reduce((a, t) => a + t.length, 0),
+      totalLectures: Object.values(lecturesMap).reduce((a, l) => a + l.length, 0),
+    }));
+  } catch (err: any) {
+    return corsResponse(502, JSON.stringify({ error: "aryavidya_full_content_failed", message: err?.message ?? "Full content fetch failed" }));
+  }
+}
+
+/**
+ * Ultra-advanced catch-all gateway proxy.
+ * Forward ANY /api/aryavidya/gw/* path to the AryaVidya XOR gateway.
+ * The path after /gw/ is the actual AryaVidya API path.
+ * Example: /api/aryavidya/gw/v3/batches/{id}/details
+ */
+async function aryavidyaGatewayProxy(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const prefix = "/api/aryavidya/gw/";
+  if (!url.pathname.startsWith(prefix)) {
+    return corsResponse(404, JSON.stringify({ error: "not_found" }));
+  }
+  const apiPath = url.pathname.slice(prefix.length);
+  const searchParams = url.searchParams.toString();
+  const fullPath = searchParams ? `${apiPath}?${searchParams}` : apiPath;
+
+  try {
+    const data = await aryavidyaGatewayGet(fullPath);
+    return corsResponse(200, JSON.stringify({ data, path: fullPath }));
+  } catch (err: any) {
+    return corsResponse(502, JSON.stringify({ error: "gateway_failed", path: fullPath, message: err?.message ?? "failed" }));
+  }
+}
+
 // ===========================================================================
 // AryaVidya khazana (study materials / resources) proxy
 // ===========================================================================
@@ -962,6 +1142,20 @@ export default {
     if (url.pathname === "/api/aryavidya/_khazana-discover") {
       try { return await khazanaDiscover(); }
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "khazana_discover_failed", message: err?.message ?? "failed" })); }
+    }
+
+    // --- AryaVidya ultra-advanced catch-all gateway proxy ---
+    // Forward ANY /api/aryavidya/gw/* path to the XOR gateway
+    if (url.pathname.startsWith("/api/aryavidya/gw/")) {
+      try { return await aryavidyaGatewayProxy(request); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "gw_proxy_failed", message: err?.message ?? "failed" })); }
+    }
+
+    // --- AryaVidya unified full content endpoint ---
+    if (url.pathname.startsWith("/api/aryavidya/full/")) {
+      const batchId = url.pathname.split("/").pop()!;
+      try { return await aryavidyaFullContent(batchId); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "full_content_failed", message: err?.message ?? "failed" })); }
     }
 
     // --- AryaVidya catalog proxy ----------------------------------------
