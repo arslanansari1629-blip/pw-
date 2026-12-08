@@ -357,46 +357,6 @@ export async function fetchAryaVidyaBatchContent(
   }
 }
 
-/** Fetch topics for a subject from the AryaVidya gateway. */
-async function fetchAryaVidyaTopics(batchId: string, subjectId: string): Promise<ApiTopic[] | null> {
-  try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/subject/${batchId}/${subjectId}/topics`, 8000);
-    if (!raw || isEmptyResponse(raw)) return null;
-
-    let arr: any[];
-    if (Array.isArray(raw)) arr = raw;
-    else if (Array.isArray(raw.topics)) arr = raw.topics;
-    else if (Array.isArray(raw.data)) arr = raw.data;
-    else return null;
-
-    if (arr.length === 0) return null;
-    return arr.map((t, i) => normalizeTopic(t, i, subjectId));
-  } catch {
-    return null;
-  }
-}
-
-/** Fetch lectures for a topic from the AryaVidya gateway. */
-async function fetchAryaVidyaLectures(batchId: string, subjectId: string, topicId: string): Promise<any[] | null> {
-  try {
-    const raw = await fetchJson<any>(
-      `${ARYAVIDYA_API_BASE}/subject/${batchId}/${subjectId}/topic/${topicId}/lectures`,
-      8000
-    );
-    if (!raw || isEmptyResponse(raw)) return null;
-
-    let arr: any[];
-    if (Array.isArray(raw)) arr = raw;
-    else if (Array.isArray(raw.lectures)) arr = raw.lectures;
-    else if (Array.isArray(raw.data)) arr = raw.data;
-    else return null;
-
-    return arr;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Fetch the full content tree (topics + lectures) for a single subject
  * from the AryaVidya API. Uses multi-stage fetching: subject → topics → lectures.
@@ -408,19 +368,30 @@ export async function fetchAryaVidyaSubjectContent(
 ): Promise<{ topics: ApiTopic[]; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  const ts = await fetchAryaVidyaTopics(batchId, subjectId);
-  if (!ts || ts.length === 0) return null;
+  // Use the PW subject content endpoint that fetches topics + ALL lecture
+  // items (videos, notes, DPP PDFs, DPP quizzes, DPP videos) for a subject.
+  try {
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-subject-content/${batchId}/${subjectId}`, 20000);
+    if (!raw || isEmptyResponse(raw)) return null;
 
-  const lectures: Record<string, ApiLecture[]> = {};
-  for (const t of ts) {
-    const rawLectures = await fetchAryaVidyaLectures(batchId, subjectId, t.id);
-    if (rawLectures) {
-      const ls: ApiLecture[] = rawLectures.map((l) => normalizeLecture(l, subjectId, t.id)).filter((l) => l.id);
-      if (ls.length > 0) lectures[`${subjectId}__${t.id}`] = ls;
+    const rawTopics: any[] = Array.isArray(raw.topics) ? raw.topics : [];
+    if (rawTopics.length === 0) return null;
+
+    const topics: ApiTopic[] = rawTopics.map((t, i) => normalizeTopic(t, i, subjectId));
+    const lectures: Record<string, ApiLecture[]> = {};
+
+    if (raw.lectures && typeof raw.lectures === "object") {
+      for (const [key, ls] of Object.entries(raw.lectures)) {
+        if (Array.isArray(ls)) {
+          lectures[key] = ls.map((l: any) => normalizeLecture(l, subjectId)).filter((l: ApiLecture) => l.id);
+        }
+      }
     }
-  }
 
-  return { topics: ts, lectures };
+    return { topics, lectures };
+  } catch {
+    return null;
+  }
 }
 
 // PiMaxer API — fallback content fetchers

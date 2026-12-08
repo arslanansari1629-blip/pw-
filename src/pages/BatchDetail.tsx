@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getBatchLive, type Batch } from "../data/catalog";
-import { fetchAryaVidyaKhazana, type ApiKhazanaItem } from "../lib/contentApi";
+import { fetchAryaVidyaKhazana, fetchAryaVidyaSubjectContent, type ApiKhazanaItem } from "../lib/contentApi";
 import { StarRating } from "../components/StarRating";
 import { PlayIcon, FileIcon, SearchIcon } from "../components/Icons";
 import { DashboardLayout } from "../components/Layout";
@@ -45,6 +45,8 @@ export function BatchDetail() {
   const [contentTab, setContentTab] = useState<ContentTab>("chapters");
   const [khazana, setKhazana] = useState<ApiKhazanaItem[]>([]);
   const [khazanaLoading, setKhazanaLoading] = useState(false);
+  const [subjectLectures, setSubjectLectures] = useState<Record<string, Record<string, import("../data/catalog").Lecture[]>>>({});
+  const [subjectLecturesLoading, setSubjectLecturesLoading] = useState(false);
 
   // Fetch batch content on mount / when id changes.
   useEffect(() => {
@@ -75,6 +77,49 @@ export function BatchDetail() {
     };
   }, [id]);
 
+  // Fetch subject lecture items (videos, notes, DPPs, quizzes) when subject is selected
+  useEffect(() => {
+    if (!id || !selectedSubject) return;
+    if (subjectLectures[selectedSubject]) return;
+    let cancelled = false;
+    setSubjectLecturesLoading(true);
+    fetchAryaVidyaSubjectContent(id, selectedSubject)
+      .then((content) => {
+        if (!cancelled || !content) return;
+        // Map lectures to internal Lecture type, keyed by ${subjectId}__${topicId}
+        const mapped: Record<string, import("../data/catalog").Lecture[]> = {};
+        for (const [key, ls] of Object.entries(content.lectures)) {
+          mapped[key] = ls.map((l) => ({
+            id: l.id,
+            title: l.title,
+            duration: l.duration,
+            type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
+            done: l.isDone,
+            videoId: l.videoId,
+            subjectId: l.subjectId,
+            topicId: l.topicId,
+            video_url: l.video_url,
+            video_name: l.video_name,
+            video_img: l.video_img,
+            image: l.image,
+            findKey: l.findKey,
+            schedule_id: l.schedule_id,
+            lecture_type: l.lecture_type,
+            urlType: l.urlType,
+            isLive: l.isLive,
+          }));
+        }
+        setSubjectLectures((prev) => ({ ...prev, [selectedSubject]: mapped as Record<string, import("../data/catalog").Lecture[]> }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setSubjectLecturesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, selectedSubject]);
+
   // Fetch khazana when tab is opened or batch changes.
   useEffect(() => {
     if (tab !== "khazana" || !id || !batch) return;
@@ -101,10 +146,21 @@ export function BatchDetail() {
     [batch, selectedSubject]
   );
 
+  // Merge topics with fetched lecture items — each topic gets its lectures
+  const mergedSubject = useMemo(() => {
+    if (!subject) return null;
+    const slMap = subjectLectures[subject.id] ?? {};
+    const chapters = subject.chapters.map((ch) => {
+      const lectures = slMap[`${subject.id}__${ch.id}`] ?? ch.lectures;
+      return { ...ch, lectures: lectures ?? ch.lectures };
+    });
+    return { ...subject, chapters };
+  }, [subject, subjectLectures]);
+
   // Filter lectures by search type and query
   const filteredLectures = useMemo(() => {
-    if (!subject) return [];
-    return subject.chapters.flatMap((ch) =>
+    if (!mergedSubject) return [];
+    return mergedSubject.chapters.flatMap((ch) =>
       ch.lectures
         .filter((lec) => {
           if (searchType === "lectures" && lec.type !== "video") return false;
@@ -115,7 +171,7 @@ export function BatchDetail() {
         })
         .map((lec) => ({ ...lec, chapterName: ch.name, chapterId: ch.id }))
     );
-  }, [subject, searchType, searchQuery]);
+  }, [mergedSubject, searchType, searchQuery]);
 
   if (state === "loading") {
     return (
@@ -254,14 +310,17 @@ export function BatchDetail() {
             </div>
 
             {/* Selected subject content */}
-            {subject && (
+            {subject && mergedSubject && (
               <div className="av-content">
                 <div className="av-content__head">
-                  <h2 className="av-content__title">{subject.name}</h2>
+                  <h2 className="av-content__title">{mergedSubject.name}</h2>
                   <span className="av-content__count">
-                    {subject.chapters.length} chapters ·{" "}
-                    {subject.chapters.reduce((a, c) => a + c.lectures.length, 0)} lectures
+                    {mergedSubject.chapters.length} chapters ·{" "}
+                    {mergedSubject.chapters.reduce((a, c) => a + c.lectures.length, 0)} lectures
                   </span>
+                  {subjectLecturesLoading && (
+                    <span className="av-loading-inline">Loading subject content…</span>
+                  )}
                 </div>
 
                 {/* Sub-tabs: All Chapters / Extra Lectures / Study Material */}
@@ -324,12 +383,12 @@ export function BatchDetail() {
                         </div>
                       ) : (
                         <div className="av-empty">
-                          No {searchType} found for "{searchQuery}" in {subject.name}.
+                          No {searchType} found for "{searchQuery}" in {mergedSubject.name}.
                         </div>
                       )
                     ) : (
                       /* PW-style chapter cards */
-                      subject.chapters.map((ch, idx) => {
+                      mergedSubject.chapters.map((ch, idx) => {
                         const videos = ch.lectures.filter((l) => l.type === "video").length;
                         const exercises = ch.lectures.filter((l) => l.type === "dpp").length;
                         const notes = ch.lectures.filter((l) => l.type === "notes").length;
@@ -376,22 +435,22 @@ export function BatchDetail() {
                         );
                       })
                     )}
-                    {!searchQuery && searchType === "lectures" && subject.chapters.length === 0 && (
+                    {!searchQuery && searchType === "lectures" && mergedSubject.chapters.length === 0 && (
                       <div className="av-empty">No chapters available for this subject.</div>
                     )}
                   </>
                 )}
 
                 {contentTab === "extra" && (
-                  <ExtraLecturesView batch={batch} subject={subject} />
+                  <ExtraLecturesView batch={batch} subject={mergedSubject} />
                 )}
 
                 {contentTab === "material" && (
-                  <StudyMaterialView batch={batch} subject={subject} khazana={khazana} khazanaLoading={khazanaLoading} />
+                  <StudyMaterialView batch={batch} subject={mergedSubject} khazana={khazana} khazanaLoading={khazanaLoading} />
                 )}
 
                 {contentTab === "notes" && (
-                  <NotesView batch={batch} subject={subject} khazana={khazana} khazanaLoading={khazanaLoading} />
+                  <NotesView batch={batch} subject={mergedSubject} khazana={khazana} khazanaLoading={khazanaLoading} />
                 )}
               </div>
             )}
