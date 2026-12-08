@@ -375,6 +375,161 @@ async function aryavidyaFullContent(batchId: string): Promise<Response> {
 }
 
 /**
+ * Ultra-advanced AryaVidya subject content fetcher.
+ * Fetches ALL content types for a single subject from the AryaVidya XOR gateway:
+ *   - Lectures (videos): contentType=LECTURES
+ *   - Notes:              contentType=NOTES
+ *   - DPP PDFs:           contentType=DPP_PDF
+ *   - DPP Videos:         contentType=DPP_VIDEOS
+ *   - DPP Quizzes:        contentType=EXERCISES + test-service/tests/dpp
+ *
+ * Topics from: /v1/batches/{B}/subject/{S}/topics
+ * Content from: /batch-service/v3/batch-subject-schedules/{B}/subject/{S}/contents
+ *
+ * Returns { batchId, subjectId, topics[], lectures{} } with lectures keyed by
+ * ${subjectId}__${topicId}.
+ */
+async function aryavidyaSubjectContent(batchId: string, subjectId: string): Promise<Response> {
+  const MAX_CONCURRENCY = 10;
+
+  async function mapLimit<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = [];
+    for (let i = 0; i < arr.length; i += limit) {
+      const batch = arr.slice(i, i + limit);
+      results.push(...await Promise.all(batch.map(fn)));
+    }
+    return results;
+  }
+
+  function extractArray(data: any, keys: string[]): any[] {
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    for (const k of keys) {
+      if (Array.isArray(data[k])) return data[k];
+    }
+    return [];
+  }
+
+  // Fetch content items for a topic via the AryaVidya gateway.
+  // Tries multiple content type values to find what the gateway returns.
+  async function fetchContentByType(topicId: string, contentType: string): Promise<any[]> {
+    // Try the batch-service schedules endpoint
+    try {
+      const raw = await aryavidyaGatewayGet(
+        `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=${contentType}&contentFilter=ALL&tagId=${topicId}`
+      );
+      const arr = extractArray(raw, ["lectures", "contents", "items", "data", "schedules", "list"]);
+      if (arr.length > 0) return arr;
+    } catch { /* try next */ }
+
+    // Try v1 contents endpoint
+    try {
+      const raw = await aryavidyaGatewayGet(
+        `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=100&contentType=${contentType}&tagId=${topicId}`
+      );
+      const arr = extractArray(raw, ["contents", "lectures", "items", "data", "list", "schedules"]);
+      if (arr.length > 0) return arr;
+    } catch { /* try next */ }
+
+    return [];
+  }
+
+  // Fetch DPP quiz via test-service
+  async function fetchDppQuiz(topicId: string): Promise<any[]> {
+    try {
+      const raw = await aryavidyaGatewayGet(
+        `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1`
+      );
+      const arr = extractArray(raw, ["data", "tests", "items", "quizzes", "list"]);
+      return arr;
+    } catch { return []; }
+  }
+
+  // ---- Stage 1: Fetch topics for this subject ----
+  let topics: any[] = [];
+  try {
+    const raw = await aryavidyaGatewayGet(
+      `/v1/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50`
+    );
+    topics = extractArray(raw, ["topics", "list", "data", "chapters", "items"]);
+  } catch {}
+
+  if (topics.length === 0) {
+    return corsResponse(200, JSON.stringify({
+      batchId, subjectId, topics: [], lectures: {},
+      error: "no_topics",
+    }));
+  }
+
+  const report: any = {
+    batchId,
+    subjectId,
+    topics: topics.map((t: any, idx: number) => ({
+      _id: t._id || t.id,
+      id: t._id || t.id,
+      name: t.name,
+      type: t.type,
+      displayOrder: t.displayOrder ?? idx + 1,
+      order: t.displayOrder ?? idx + 1,
+      videos: t.videos ?? 0,
+      exercises: t.exercises ?? 0,
+      notes: t.notes ?? 0,
+      slug: t.slug,
+    })),
+    lectures: {},
+  };
+
+  // ---- Stage 2: Fetch ALL content types for each topic in parallel ----
+  await mapLimit(topics, MAX_CONCURRENCY, async (topic) => {
+    const tid = topic._id || topic.id;
+    const tName = topic.name;
+    if (!tid) return;
+
+    // Fetch ALL 5 content types concurrently
+    const [lectures, notes, dppPdfs, dppVideos, dppQuiz, exercises] = await Promise.all([
+      fetchContentByType(tid, "LECTURES"),
+      fetchContentByType(tid, "NOTES"),
+      fetchContentByType(tid, "DPP_PDF"),
+      fetchContentByType(tid, "DPP_VIDEOS"),
+      fetchDppQuiz(tid),
+      fetchContentByType(tid, "EXERCISES"),
+    ]);
+
+    const allItems = [
+      ...lectures.map((l: any) => ({ ...l, _topicId: tid, _topicName: tName, _contentType: "lecture" })),
+      ...notes.map((n: any) => ({ ...n, _topicId: tid, _topicName: tName, _contentType: "note" })),
+      ...dppPdfs.map((d: any) => ({ ...d, _topicId: tid, _topicName: tName, _contentType: "dpp_pdf" })),
+      ...dppVideos.map((v: any) => ({ ...v, _topicId: tid, _topicName: tName, _contentType: "dpp_video" })),
+      ...exercises.map((e: any) => ({ ...e, _topicId: tid, _topicName: tName, _contentType: "dpp_quiz" })),
+      ...dppQuiz.map((q: any) => ({ ...q, _topicId: tid, _topicName: tName, _contentType: "dpp_quiz" })),
+    ];
+
+    if (allItems.length > 0) {
+      report.lectures[`${subjectId}__${tid}`] = allItems;
+    }
+  });
+
+  // Diagnostics
+  report.diagnostics = {
+    totalTopics: topics.length,
+    topicsWithContent: Object.keys(report.lectures).length,
+    totalItems: (Object.values(report.lectures) as any[][]).reduce((sum: number, arr: any[]) => sum + (arr?.length ?? 0), 0),
+    perTopic: topics.map((t: any) => {
+      const tid = t._id || t.id;
+      const items = report.lectures[`${subjectId}__${tid}`] ?? [];
+      const counts: Record<string, number> = {};
+      for (const item of items) {
+        const ct = item._contentType ?? "unknown";
+        counts[ct] = (counts[ct] ?? 0) + 1;
+      }
+      return { topicId: tid, name: t.name, totalItems: items.length, counts };
+    }),
+  };
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
+/**
  * Ultra-advanced PW full content fetcher.
  * Uses the PW API to fetch ALL content for a batch:
  *   1. Batch details from PenPencil → subjects
@@ -2497,6 +2652,20 @@ export default {
         catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_subject_content_failed", message: err?.message ?? "failed" })); }
       }
       return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-subject-content/{batchId}/{subjectId}" }));
+    }
+
+    // --- AryaVidya subject content: fetch ALL content from AryaVidya gateway ---
+    // Format: /api/aryavidya/_av-subject-content/{batchId}/{subjectId}
+    if (url.pathname.startsWith("/api/aryavidya/_av-subject-content/")) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      // parts: ["api", "aryavidya", "_av-subject-content", batchId, subjectId]
+      const bid = parts[3];
+      const sid = parts[4];
+      if (bid && sid) {
+        try { return await aryavidyaSubjectContent(bid, sid); }
+        catch (err: any) { return corsResponse(502, JSON.stringify({ error: "av_subject_content_failed", message: err?.message ?? "failed" })); }
+      }
+      return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_av-subject-content/{batchId}/{subjectId}" }));
     }
 
     // --- PW subject content diagnostic: show raw PW proxy responses ---

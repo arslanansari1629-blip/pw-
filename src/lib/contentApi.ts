@@ -323,11 +323,10 @@ export async function fetchAryaVidyaBatchContent(
 ): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // Use the PW full content endpoint that fetches ALL content using the
-  // PW API (batch details from PenPencil, topics from PenPencil,
-  // lecture items from the PW website proxy which handles authentication).
+  // Use the AryaVidya full content endpoint that fetches ALL content using
+  // the AryaVidya XOR gateway (batch details, topics, and lecture items).
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-full/${batchId}`, 30000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/aryavidya/full/${batchId}`, 30000);
     if (!raw || isEmptyResponse(raw)) return null;
 
     // The worker returns { subjects, topics, lectures, totalSubjects, ... }
@@ -368,7 +367,8 @@ export async function fetchAryaVidyaBatchContent(
 
 /**
  * Fetch the full content tree (topics + lectures) for a single subject
- * from the AryaVidya API. Uses multi-stage fetching: subject → topics → lectures.
+ * from the AryaVidya XOR gateway. Fetches ALL content types:
+ * lectures (videos), notes, DPP PDFs, DPP videos, and DPP quizzes.
  * Returns null on failure.
  */
 export async function fetchAryaVidyaSubjectContent(
@@ -377,10 +377,11 @@ export async function fetchAryaVidyaSubjectContent(
 ): Promise<{ topics: ApiTopic[]; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // Use the PW subject content endpoint that fetches topics + ALL lecture
-  // items (videos, notes, DPP PDFs, DPP quizzes, DPP videos) for a subject.
+  // Use the AryaVidya subject content endpoint that fetches topics + ALL
+  // content items (videos, notes, DPP PDFs, DPP quizzes, DPP videos)
+  // directly from the AryaVidya XOR gateway.
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-subject-content/${batchId}/${subjectId}`, 30000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_av-subject-content/${batchId}/${subjectId}`, 30000);
     if (!raw || isEmptyResponse(raw)) return null;
 
     const rawTopics: any[] = Array.isArray(raw.topics) ? raw.topics : [];
