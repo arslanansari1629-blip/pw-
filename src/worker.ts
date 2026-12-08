@@ -633,16 +633,8 @@ async function pwFullContent(batchId: string): Promise<Response> {
       slug: t.slug,
     }));
     report.topics[sid] = normalizedTopics;
-
-    // Fetch ALL content items for each topic via the multi-proxy engine
-    await runWithConcurrency(normalizedTopics, 10, async (t: any) => {
-      const tid = t._id || t.id;
-      if (!tid) return;
-      const { items } = await fetchTopicContentItems(batchId, sid, tid);
-      if (items.length > 0) {
-        report.lectures[`${sid}__${tid}`] = items;
-      }
-    });
+    // Content is loaded on-demand per subject (see ultraSubjectContent /
+    // pwSubjectContent) to keep this batch-level response fast.
   });
 
   report.totalTopics = (Object.values(report.topics) as any[]).reduce((sum: number, ts: any[]) => sum + (ts?.length ?? 0), 0);
@@ -895,8 +887,8 @@ const PROXY_HEADERS = {
  */
 let _throttleTokens = 8;
 let _throttleLast = Date.now();
-const THROTTLE_RATE = 8; // tokens per second
-const THROTTLE_CAP = 8;  // max burst
+const THROTTLE_RATE = 10; // tokens per second
+const THROTTLE_CAP = 10;  // max burst
 async function throttle(): Promise<void> {
   for (;;) {
     const now = Date.now();
@@ -1126,6 +1118,17 @@ function classifyItem(item: any): string {
 }
 
 /**
+ * In-memory cache of per-topic content (TTL 15 min). Subject content is
+ * re-requested whenever the user switches subjects, so caching turns
+ * repeat loads into instant responses and reduces proxy load.
+ */
+const TOPIC_CACHE_TTL_MS = 15 * 60 * 1000;
+const topicCache = new Map<string, { at: number; items: any[]; log: any[] }>();
+function cacheKey(batchId: string, subjectId: string, topicId: string) {
+  return `${batchId}:${subjectId}:${topicId}`;
+}
+
+/**
  * Shared: fetch ALL content types for ONE topic through every proxy/path.
  *
  * Strategy (minimizes request volume to avoid proxy throttling):
@@ -1139,6 +1142,11 @@ function classifyItem(item: any): string {
 async function fetchTopicContentItems(
   batchId: string, subjectId: string, topicId: string
 ): Promise<{ items: any[]; log: any[] }> {
+  const key = cacheKey(batchId, subjectId, topicId);
+  const hit = topicCache.get(key);
+  if (hit && Date.now() - hit.at < TOPIC_CACHE_TTL_MS) {
+    return { items: hit.items, log: [{ stage: "cache", topicId, cached: true, count: hit.items.length }] };
+  }
   const log: any[] = [];
 
   // ---- Step 1: combined endpoint (all content types in one response) ----
@@ -1220,6 +1228,7 @@ async function fetchTopicContentItems(
     }
   }
 
+  topicCache.set(key, { at: Date.now(), items, log });
   return { items, log };
 }
 
@@ -1233,9 +1242,14 @@ async function fetchTopicContentItems(
  *   1. Fetch batch details → subjects (try all proxies)
  *   2. Fetch topics per subject (try all proxies)
  *   3. For each topic, fetch ALL 5 content types + DPP quiz concurrently
- *   4. Return fully populated content tree
+ *
+ * By default stage 3 is SKIPPED: the sweep of ~200 throttled requests does
+ * not fit the frontend's 60s budget, which caused "No content available".
+ * Subjects + topics are returned in ~2s, and content is loaded on-demand
+ * per subject via /ultra-subject. Pass includeContent=true (or ?content=1)
+ * to force the full sweep (diagnostics/back-compat).
  */
-async function ultraFullContent(batchId: string): Promise<Response> {
+async function ultraFullContent(batchId: string, includeContent = false): Promise<Response> {
   const report: any = {
     batchId,
     sources: [],
@@ -1341,22 +1355,31 @@ async function ultraFullContent(batchId: string): Promise<Response> {
   report.topics = topicsMap;
   report.diagnostics.totalTopics = Object.values(topicsMap).reduce((a, t) => a + t.length, 0);
 
-  // ---- Stage 3: Fetch ALL content types for ALL topics ----
-  await runWithConcurrency(topicResults, 10, async (tr) => {
-    await runWithConcurrency(tr.topics, 10, async (t) => {
-      const tid = t.id;
-      if (!tid) return;
+  // ---- Stage 3: Fetch ALL content types for ALL topics (optional) ----
+  // Skipped by default: too many throttled requests for the frontend budget.
+  // Content is fetched per-subject on demand instead (see ultraSubjectContent).
+  if (includeContent) {
+    await runWithConcurrency(topicResults, 10, async (tr) => {
+      await runWithConcurrency(tr.topics, 10, async (t) => {
+        const tid = t.id;
+        if (!tid) return;
 
-      const { items, log } = await fetchTopicContentItems(batchId, tr.subjectId, tid);
-      for (const entry of log) {
-        if (entry.count && entry.count > 0) report.diagnostics.sourceLog.push(entry);
-        else if (report.diagnostics.errorLog.length < 200) report.diagnostics.errorLog.push(entry);
-      }
-      if (items.length > 0) {
-        report.lectures[`${tr.subjectId}__${tid}`] = items;
-      }
+        const { items, log } = await fetchTopicContentItems(batchId, tr.subjectId, tid);
+        for (const entry of log) {
+          if (entry.count && entry.count > 0) report.diagnostics.sourceLog.push(entry);
+          else if (report.diagnostics.errorLog.length < 200) report.diagnostics.errorLog.push(entry);
+        }
+        if (items.length > 0) {
+          report.lectures[`${tr.subjectId}__${tid}`] = items;
+        }
+      });
     });
-  });
+  } else {
+    report.diagnostics.sourceLog.push({
+      stage: "content", skipped: true,
+      note: "content loaded per-subject via /ultra-subject",
+    });
+  }
 
   report.diagnostics.totalLectures = (Object.values(report.lectures) as any[][]).reduce((sum: number, arr: any[]) => sum + (arr?.length ?? 0), 0);
 
@@ -3240,10 +3263,11 @@ export default {
     }
 
     // --- ULTRA-ADVANCED: Multi-proxy full content for a batch ---
-    // Format: /api/aryavidya/ultra-full/{batchId}
+    // Format: /api/aryavidya/ultra-full/{batchId}  (?content=1 forces full sweep)
     if (url.pathname.startsWith("/api/aryavidya/ultra-full/")) {
       const bid = url.pathname.split("/").pop()!;
-      try { return await ultraFullContent(bid); }
+      const wantContent = url.searchParams.get("content") === "1";
+      try { return await ultraFullContent(bid, wantContent); }
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "ultra_full_content_failed", message: err?.message ?? "failed" })); }
     }
 
