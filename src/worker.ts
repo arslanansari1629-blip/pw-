@@ -482,7 +482,7 @@ async function pwFullContent(batchId: string): Promise<Response> {
  * timeout that occurs when fetching all content for all subjects at once.
  */
 async function pwSubjectContent(batchId: string, subjectId: string): Promise<Response> {
-  const MAX_CONCURRENCY = 5;
+  const MAX_CONCURRENCY = 10;
   const PP = "https://api.penpencil.co";
   const headers = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
@@ -567,17 +567,21 @@ async function pwSubjectContent(batchId: string, subjectId: string): Promise<Res
     lectures: {},
   };
 
-  // Fetch lecture items for each topic — keyed by ${subjectId}__${topicId}
+  // Fetch lecture items for each topic — all 5 content types concurrently per topic.
+  // Keyed by ${subjectId}__${topicId}
   await mapLimit(topics, MAX_CONCURRENCY, async (topic) => {
     const tid = topic._id || topic.id;
     const tName = topic.name;
     if (!tid) return;
 
-    const lectures = await fetchTopicItems("videos", tid);
-    const notes = await fetchTopicItems("notes", tid);
-    const dppPdfs = await fetchTopicItems("DppNotes", tid);
-    const dppVideos = await fetchTopicItems("DppVideos", tid);
-    const dppQuiz = await fetchDppQuiz(tid);
+    // Fetch ALL 5 content types in parallel (not sequential)
+    const [lectures, notes, dppPdfs, dppVideos, dppQuiz] = await Promise.all([
+      fetchTopicItems("videos", tid),
+      fetchTopicItems("notes", tid),
+      fetchTopicItems("DppNotes", tid),
+      fetchTopicItems("DppVideos", tid),
+      fetchDppQuiz(tid),
+    ]);
 
     const allItems = [
       ...lectures.map((l: any) => ({ ...l, _topicId: tid, _topicName: tName, _contentType: "lecture" })),
@@ -597,6 +601,16 @@ async function pwSubjectContent(batchId: string, subjectId: string): Promise<Res
     totalTopics: topics.length,
     topicsWithContent: Object.keys(report.lectures).length,
     totalItems: (Object.values(report.lectures) as any[][]).reduce((sum: number, arr: any[]) => sum + (arr?.length ?? 0), 0),
+    perTopic: topics.map((t: any) => {
+      const tid = t._id || t.id;
+      const items = report.lectures[`${subjectId}__${tid}`] ?? [];
+      const counts: Record<string, number> = {};
+      for (const item of items) {
+        const ct = item._contentType ?? "unknown";
+        counts[ct] = (counts[ct] ?? 0) + 1;
+      }
+      return { topicId: tid, name: t.name, totalItems: items.length, counts };
+    }),
   };
 
   return corsResponse(200, JSON.stringify(report, null, 2));
