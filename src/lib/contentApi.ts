@@ -326,7 +326,7 @@ export async function fetchAryaVidyaBatchContent(
   // Use the ULTRA-ADVANCED multi-proxy full content endpoint that tries
   // all available proxy sources for batch details, topics, and ALL lecture items.
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/ultra-full/${batchId}`, 30000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/ultra-full/${batchId}`, 60000);
     if (!raw || isEmptyResponse(raw)) {
       console.warn("[Ultra] Full content returned empty, trying PW proxy fallback");
       return await fetchPwFullContent(batchId);
@@ -379,7 +379,7 @@ async function fetchPwFullContent(
   batchId: string
 ): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-full/${batchId}`, 30000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-full/${batchId}`, 60000);
     if (!raw || isEmptyResponse(raw)) return null;
 
     const rawSubjects: any[] = Array.isArray(raw.subjects) ? raw.subjects : [];
@@ -430,7 +430,7 @@ export async function fetchAryaVidyaSubjectContent(
   // topics + ALL content items (videos, notes, DPP PDFs, DPP quizzes, DPP videos)
   // by trying all available proxy sources.
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/ultra-subject/${batchId}/${subjectId}`, 30000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/ultra-subject/${batchId}/${subjectId}`, 60000);
     if (!raw || isEmptyResponse(raw)) return null;
 
     const rawTopics: any[] = Array.isArray(raw.topics) ? raw.topics : [];

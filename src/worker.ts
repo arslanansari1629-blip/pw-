@@ -592,8 +592,9 @@ async function pwFullContent(batchId: string): Promise<Response> {
     totalLectures: 0,
   };
 
-  // Step 2: For each subject, fetch ONLY topics (no lecture items — too many fetches)
-  // Lecture items are fetched on-demand via the _pw-subject-content endpoint.
+  // Step 2: For each subject, fetch topics AND ALL content items
+  // (videos, notes, DPP PDFs, DPP quizzes, DPP videos) so the batch page
+  // is complete even when the ultra-full endpoint is unavailable.
   await mapLimit(subjects, MAX_CONCURRENCY, async (subject) => {
     const sid = subject._id || subject.id;
     const sName = subject.subject || subject.name;
@@ -619,7 +620,7 @@ async function pwFullContent(batchId: string): Promise<Response> {
       }
     } catch {}
 
-    report.topics[sid] = topics.map((t: any, idx: number) => ({
+    const normalizedTopics = topics.map((t: any, idx: number) => ({
       _id: t._id || t.id,
       id: t._id || t.id,
       name: t.name,
@@ -631,9 +632,21 @@ async function pwFullContent(batchId: string): Promise<Response> {
       notes: t.notes ?? 0,
       slug: t.slug,
     }));
+    report.topics[sid] = normalizedTopics;
+
+    // Fetch ALL content items for each topic via the multi-proxy engine
+    await runWithConcurrency(normalizedTopics, 10, async (t: any) => {
+      const tid = t._id || t.id;
+      if (!tid) return;
+      const { items } = await fetchTopicContentItems(batchId, sid, tid);
+      if (items.length > 0) {
+        report.lectures[`${sid}__${tid}`] = items;
+      }
+    });
   });
 
   report.totalTopics = (Object.values(report.topics) as any[]).reduce((sum: number, ts: any[]) => sum + (ts?.length ?? 0), 0);
+  report.totalLectures = (Object.values(report.lectures) as any[][]).reduce((sum: number, arr: any[]) => sum + (arr?.length ?? 0), 0);
 
   return corsResponse(200, JSON.stringify(report, null, 2));
 }
@@ -862,11 +875,11 @@ async function pwSubjectDiag(batchId: string, subjectId: string): Promise<Respon
 
 /**
  * All known proxy bases for fetching PW/AryaVidya content.
- * Each is tried in order until one returns data.
+ * Each is tried IN ORDER (sequentially) until one returns data.
  */
 const PROXY_BASES = [
   PW_PROXY,                           // https://nexuslearnings.ai.studio/api/pw/radha — CONFIRMED WORKING
-  `${ARYAVIDYA_BASE}/arshya`,         // AryaVidya gateway (XOR encoded — needs special handling)
+  `${ARYAVIDYA_BASE}/arshya`,         // AryaVidya gateway (XOR encoded — needs special handling),
 ];
 
 const PROXY_HEADERS = {
@@ -876,12 +889,14 @@ const PROXY_HEADERS = {
 };
 
 /**
- * Fetch JSON from a proxy base + path, trying all bases in order.
+ * Fetch JSON from a proxy base + path, trying all bases SEQUENTIALLY.
+ * First success wins. Sequential by design: the primary (PW) proxy is tried
+ * alone first — firing both proxies concurrently doubles the request volume
+ * and invites rate-limiting on the shared proxy.
  * Returns the first successful parsed JSON, or null if all fail.
  */
 async function fetchFromProxies(path: string): Promise<{ data: any; base: string } | null> {
-  // For AryaVidya gateway, use XOR-encoded path
-  const tasks = PROXY_BASES.map(async (base) => {
+  for (const base of PROXY_BASES) {
     try {
       let url: string;
       if (base.includes("aryavidya")) {
@@ -891,19 +906,13 @@ async function fetchFromProxies(path: string): Promise<{ data: any; base: string
         url = base + path;
       }
       const res = await fetch(url, { headers: PROXY_HEADERS, redirect: "follow" });
-      if (!res.ok) return null;
+      if (!res.ok) continue;
       const text = await res.text();
       const json = JSON.parse(text);
       return { data: json, base };
     } catch {
-      return null;
+      continue;
     }
-  });
-
-  // Try sequentially — first success wins
-  for (const task of tasks) {
-    const result = await task;
-    if (result) return result;
   }
   return null;
 }
@@ -929,36 +938,194 @@ function extractItemsSmart(json: any): any[] {
   return [];
 }
 
+// ---- Subject extraction (bulletproof against unknown field names) ----------
+
+/** Find a 24-char hex ObjectId in an object's string values (skips URLs). */
+function findHexId(node: any): string | null {
+  if (!node || typeof node !== "object") return null;
+  function walk(v: any): string | null {
+    if (!v || typeof v !== "object") return null;
+    if (Array.isArray(v)) {
+      for (const x of v) { const r = walk(x); if (r) return r; }
+      return null;
+    }
+    for (const [_k, val] of Object.entries(v)) {
+      if (typeof val === "string") {
+        if (!/https?:\/\//i.test(val) && /^[0-9a-f]{24}$/i.test(val)) return val;
+      } else if (val && typeof val === "object") {
+        const r = walk(val);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+  return walk(node);
+}
+
+/** Subject name from any field variant. */
+function subjectNameOf(s: any): string {
+  if (!s || typeof s !== "object") return "";
+  return String(s.subject ?? s.name ?? s.title ?? s.subjectName ?? s.subject_name ?? s.subject_title ?? "");
+}
+
+/** Subject id from any field variant; falls back to a hex-ObjectId scan. */
+function subjectIdOf(s: any): string {
+  if (!s || typeof s !== "object") return "";
+  const direct = s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid ??
+    s.batchSubjectId ?? s.batch_subject_id ?? s.subject_pk ?? s.pk;
+  if (direct) return String(direct);
+  return findHexId(s) ?? "";
+}
+
+/** Does this object look like a subject? */
+function looksLikeSubject(s: any): boolean {
+  if (!s || typeof s !== "object") return false;
+  return !!subjectNameOf(s) || !!subjectIdOf(s);
+}
+
+/**
+ * Extract the subjects array from a batch-details response.
+ * Prefers explicit subject containers; otherwise deep-searches any key
+ * containing "subject"; falls back to generic item extraction.
+ */
+function extractSubjectsSmart(json: any): any[] {
+  if (!json) return [];
+  if (Array.isArray(json)) {
+    const looks = json.filter(looksLikeSubject);
+    return looks.length >= Math.max(1, Math.ceil(json.length / 2)) ? json : looks;
+  }
+  const containers = [
+    json?.data?.subjects, json?.subjects,
+    json?.data?.subject_list, json?.data?.subjectList,
+    json?.data?.subjects_list, json?.data?.subject_list_data,
+    json?.data?.list, json?.data?.items, json?.data?.records,
+    json?.list, json?.items,
+  ];
+  for (const c of containers) {
+    if (Array.isArray(c) && c.length > 0) {
+      const looks = c.filter(looksLikeSubject);
+      if (looks.length >= Math.ceil(c.length / 2)) return c;
+    }
+  }
+  // Deep search for a key containing "subject" holding a non-empty array.
+  function deep(obj: any, depth: number): any[] | null {
+    if (!obj || typeof obj !== "object" || depth > 6) return null;
+    if (Array.isArray(obj)) {
+      for (const item of obj) { const f = deep(item, depth + 1); if (f) return f; }
+      return null;
+    }
+    for (const key of Object.keys(obj)) {
+      if (/subject/i.test(key) && Array.isArray(obj[key]) && obj[key].length > 0) return obj[key];
+    }
+    for (const key of Object.keys(obj)) {
+      const v = obj[key];
+      if (v && typeof v === "object") { const f = deep(v, depth + 1); if (f) return f; }
+    }
+    return null;
+  }
+  return deep(json, 0) ?? extractItemsSmart(json);
+}
+
+/** Normalize a raw subject object to the internal shape. */
+function normalizeSubjectSmart(s: any, batchId: string, index: number): any {
+  const id = subjectIdOf(s) || `${batchId}-sub${index}`;
+  return {
+    id,
+    _id: id,
+    name: subjectNameOf(s) || `Subject ${index + 1}`,
+    icon: s.icon ?? s.image ?? s.subjectIcon ?? s.thumbnail ?? "",
+    lectureCount: Number(s.lectureCount ?? s.lecture_count ?? s.lectures ?? s.totalLectures ?? 0) || 0,
+    chapterCount: Number(s.chapterCount ?? s.chapter_count ?? s.chapters ?? s.topics ?? s.tagCount ?? s.tag_count ?? s.totalTopics ?? 0) || 0,
+  };
+}
+
+/** Run async tasks with a bounded concurrency limit. */
+async function runWithConcurrency<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < arr.length; i += limit) {
+    const batch = arr.slice(i, i + limit);
+    results.push(...await Promise.all(batch.map(fn)));
+  }
+  return results;
+}
+
+/**
+ * Shared: fetch ALL content types for ONE topic through every proxy/path.
+ * Returns the merged items plus a diagnostic log of successes AND failures.
+ */
+async function fetchTopicContentItems(
+  batchId: string, subjectId: string, topicId: string
+): Promise<{ items: any[]; log: any[] }> {
+  const CONTENT_TYPES = [
+    { param: "videos", label: "lecture" },
+    { param: "notes", label: "note" },
+    { param: "DppNotes", label: "dpp_pdf" },
+    { param: "DppVideos", label: "dpp_video" },
+    { param: "exercises", label: "dpp_quiz" },
+  ];
+  const log: any[] = [];
+  const pathsFor = (ct: string) => [
+    `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=${ct}&tag=${topicId}`,
+    `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=100&contentType=${ct}&tagId=${topicId}`,
+    `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=${ct.toUpperCase()}&contentFilter=ALL&tagId=${topicId}`,
+  ];
+  const fetchTasks = CONTENT_TYPES.map(async (ct) => {
+    for (const path of pathsFor(ct.param)) {
+      const result = await fetchFromProxies(path);
+      if (result && result.data) {
+        const items = extractItemsSmart(result.data);
+        if (items.length > 0) {
+          log.push({ stage: "content", topicId, contentType: ct.param, source: result.base, count: items.length });
+          return items.map((item: any) => ({ ...item, _topicId: topicId, _contentType: ct.label }));
+        }
+        log.push({ stage: "content", topicId, contentType: ct.param, source: result.base, path, count: 0 });
+      }
+    }
+    log.push({ stage: "content", topicId, contentType: ct.param, error: "all_paths_empty" });
+    return [];
+  });
+  const quizPaths = [
+    `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1`,
+    `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DPP_QUIZ&tag=${topicId}`,
+  ];
+  const quizResult: any[] = [];
+  for (const qPath of quizPaths) {
+    const result = await fetchFromProxies(qPath);
+    if (result && result.data) {
+      const items = extractItemsSmart(result.data);
+      if (items.length > 0) {
+        log.push({ stage: "dpp_quiz", topicId, source: result.base, count: items.length });
+        quizResult.push(...items.map((item: any) => ({ ...item, _topicId: topicId, _contentType: "dpp_quiz" })));
+        break;
+      }
+      log.push({ stage: "dpp_quiz", topicId, source: result.base, path: qPath, count: 0 });
+    }
+  }
+  const [lectures, notes, dppPdfs, dppVideos, exercises] = await Promise.all(fetchTasks);
+  const items = [...lectures, ...notes, ...dppPdfs, ...dppVideos, ...exercises, ...quizResult];
+  return { items, log };
+}
+
 /**
  * ULTRA-ADVANCED: Fetch ALL content for ALL subjects in a batch.
  * Tries multiple proxy sources for every content type.
- * Returns subjects, topics, and ALL lecture items (videos, notes, DPP PDFs, DPP quizzes, DPP videos).
+ * Returns subjects, topics, and ALL lecture items (videos, notes, DPP PDFs,
+ * DPP quizzes, DPP videos).
  *
  * Strategy:
  *   1. Fetch batch details → subjects (try all proxies)
  *   2. Fetch topics per subject (try all proxies)
- *   3. For each topic, fetch ALL 5 content types concurrently (try all proxies)
+ *   3. For each topic, fetch ALL 5 content types + DPP quiz concurrently
  *   4. Return fully populated content tree
  */
 async function ultraFullContent(batchId: string): Promise<Response> {
-  const MAX_CONCURRENCY = 10;
-
-  async function mapLimit<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-    const results: R[] = [];
-    for (let i = 0; i < arr.length; i += limit) {
-      const batch = arr.slice(i, i + limit);
-      results.push(...await Promise.all(batch.map(fn)));
-    }
-    return results;
-  }
-
   const report: any = {
     batchId,
     sources: [],
     subjects: [],
     topics: {},
     lectures: {},
-    diagnostics: { totalSubjects: 0, totalTopics: 0, totalLectures: 0, sourceLog: [] },
+    diagnostics: { totalSubjects: 0, totalTopics: 0, totalLectures: 0, sourceLog: [], errorLog: [] },
   };
 
   // ---- Stage 1: Fetch batch details → subjects ----
@@ -970,42 +1137,50 @@ async function ultraFullContent(batchId: string): Promise<Response> {
   ];
 
   let batchData: any = null;
+  let rawSubjects: any[] = [];
   for (const path of batchDetailPaths) {
     const result = await fetchFromProxies(path);
     if (result && result.data) {
-      const items = extractItemsSmart(result.data);
-      if (items.length > 0) {
-        batchData = items;
-        report.diagnostics.sourceLog.push({ stage: "batch_details", source: result.base, path, count: items.length });
+      batchData = result.data;
+      const candidates = extractSubjectsSmart(result.data);
+      if (candidates.length > 0) {
+        rawSubjects = candidates;
+        report.diagnostics.sourceLog.push({ stage: "batch_details", source: result.base, path, count: candidates.length });
         break;
       }
+      report.diagnostics.sourceLog.push({ stage: "batch_details", source: result.base, path, count: 0 });
     }
   }
 
-  if (!batchData) {
-    report.diagnostics.sourceLog.push({ stage: "batch_details", error: "all_proxies_failed" });
+  if (rawSubjects.length === 0) {
+    report.diagnostics.errorLog.push({
+      stage: "subjects", error: "no_subjects_extracted",
+      batchDataKeys: batchData ? Object.keys(batchData) : [],
+      sample: batchData ? JSON.stringify(batchData).slice(0, 800) : "",
+    });
+    report.diagnostics.sourceLog.push({ stage: "subjects", error: "no_subjects_after_normalization" });
     return corsResponse(200, JSON.stringify(report));
   }
 
-  // Normalize subjects
-  const subjects = batchData.map((s: any) => ({
-    id: String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid ?? ""),
-    name: String(s.subject ?? s.name ?? s.subjectName ?? s.title ?? s.subject_name ?? "Unknown"),
-    icon: s.icon ?? s.image ?? s.subjectIcon ?? "",
-    lectureCount: s.lectureCount ?? s.lecture_count ?? s.videos ?? 0,
-    chapterCount: s.chapterCount ?? s.chapter_count ?? s.chapters ?? s.tagCount ?? 0,
-  })).filter((s: any) => s.id);
+  // Normalize subjects (wide field mapping + hex-ObjectId fallback)
+  const subjects = rawSubjects
+    .filter((s: any) => { const n = subjectNameOf(s).toLowerCase(); return n !== "notices" && n !== "notice"; })
+    .map((s: any, i: number) => normalizeSubjectSmart(s, batchId, i))
+    .filter((s: any) => s.id);
 
   report.subjects = subjects;
   report.diagnostics.totalSubjects = subjects.length;
 
   if (subjects.length === 0) {
-    report.diagnostics.sourceLog.push({ stage: "subjects", error: "no_subjects_after_normalization" });
+    report.diagnostics.errorLog.push({
+      stage: "subjects", error: "no_subjects_after_normalization",
+      rawCount: rawSubjects.length, sample: JSON.stringify(rawSubjects).slice(0, 800),
+    });
     return corsResponse(200, JSON.stringify(report));
   }
 
-  // ---- Stage 2: Fetch topics for ALL subjects in parallel ----
-  const topicResults = await mapLimit(subjects, MAX_CONCURRENCY, async (subj: any) => {
+  // ---- Stage 2: Fetch topics for ALL subjects concurrently ----
+  const topicResults = await runWithConcurrency(subjects, 10, async (subj: any) => {
     // Try multiple topic endpoint patterns
     const topicPaths = [
       `/v1/batches/${batchId}/subject/${subj.id}/topics?page=1&limit=50`,
@@ -1023,6 +1198,7 @@ async function ultraFullContent(batchId: string): Promise<Response> {
           report.diagnostics.sourceLog.push({ stage: "topics", subjectId: subj.id, source: result.base, count: items.length });
           break;
         }
+        report.diagnostics.errorLog.push({ stage: "topics", subjectId: subj.id, source: result.base, path, count: 0 });
       }
     }
 
@@ -1049,78 +1225,18 @@ async function ultraFullContent(batchId: string): Promise<Response> {
   report.diagnostics.totalTopics = Object.values(topicsMap).reduce((a, t) => a + t.length, 0);
 
   // ---- Stage 3: Fetch ALL content types for ALL topics ----
-  // Content type definitions: (contentType param, _contentType label)
-  const CONTENT_TYPES = [
-    { param: "videos", label: "lecture", ctClass: "lecture" },
-    { param: "notes", label: "note", ctClass: "note" },
-    { param: "DppNotes", label: "dpp_pdf", ctClass: "dpp" },
-    { param: "DppVideos", label: "dpp_video", ctClass: "dpp" },
-    { param: "exercises", label: "dpp_quiz", ctClass: "test" },
-  ];
-
-  await mapLimit(topicResults, MAX_CONCURRENCY, async (tr) => {
-    await mapLimit(tr.topics, MAX_CONCURRENCY, async (t) => {
+  await runWithConcurrency(topicResults, 10, async (tr) => {
+    await runWithConcurrency(tr.topics, 10, async (t) => {
       const tid = t.id;
       if (!tid) return;
 
-      // Fetch ALL content types concurrently
-      const fetchTasks = CONTENT_TYPES.map(async (ct) => {
-        // Build multiple endpoint paths for this content type
-        const paths = [
-          `/v2/batches/${batchId}/subject/${tr.subjectId}/contents?page=1&contentType=${ct.param}&tag=${tid}`,
-          `/v1/batches/${batchId}/subject/${tr.subjectId}/contents?page=1&limit=100&contentType=${ct.param}&tagId=${tid}`,
-          `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${tr.subjectId}/contents?skip=0&limit=100&contentType=${ct.param.toUpperCase()}&contentFilter=ALL&tagId=${tid}`,
-        ];
-
-        for (const path of paths) {
-          const result = await fetchFromProxies(path);
-          if (result && result.data) {
-            const items = extractItemsSmart(result.data);
-            if (items.length > 0) {
-              report.diagnostics.sourceLog.push({
-                stage: "content", subjectId: tr.subjectId, topicId: tid,
-                contentType: ct.param, source: result.base, count: items.length,
-              });
-              return items.map((item: any) => ({ ...item, _topicId: tid, _contentType: ct.label }));
-            }
-          }
-        }
-        return [];
-      });
-
-      // Also try DPP quiz via test-service
-      const quizPaths = [
-        `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${tr.subjectId}&chapterId=${tid}&isSubjective=false&page=1`,
-        `/v2/batches/${batchId}/subject/${tr.subjectId}/contents?page=1&contentType=DPP_QUIZ&tag=${tid}`,
-      ];
-
-      const quizResult = await mapLimit(quizPaths, 1, async (qPath) => {
-        const result = await fetchFromProxies(qPath);
-        if (result && result.data) {
-          const items = extractItemsSmart(result.data);
-          if (items.length > 0) {
-            report.diagnostics.sourceLog.push({
-              stage: "dpp_quiz", subjectId: tr.subjectId, topicId: tid,
-              source: result.base, count: items.length,
-            });
-            return items.map((item: any) => ({ ...item, _topicId: tid, _contentType: "dpp_quiz" }));
-          }
-        }
-        return [];
-      }).then(results => results.flat());
-
-      const [lectures, notes, dppPdfs, dppVideos, exercises] = await Promise.all(fetchTasks);
-      const allItems = [
-        ...lectures,
-        ...notes,
-        ...dppPdfs,
-        ...dppVideos,
-        ...exercises,
-        ...quizResult,
-      ];
-
-      if (allItems.length > 0) {
-        report.lectures[`${tr.subjectId}__${tid}`] = allItems;
+      const { items, log } = await fetchTopicContentItems(batchId, tr.subjectId, tid);
+      for (const entry of log) {
+        if (entry.count && entry.count > 0) report.diagnostics.sourceLog.push(entry);
+        else report.diagnostics.errorLog.push(entry);
+      }
+      if (items.length > 0) {
+        report.lectures[`${tr.subjectId}__${tid}`] = items;
       }
     });
   });
@@ -1135,23 +1251,12 @@ async function ultraFullContent(batchId: string): Promise<Response> {
  * Tries multiple proxy sources for every content type.
  */
 async function ultraSubjectContent(batchId: string, subjectId: string): Promise<Response> {
-  const MAX_CONCURRENCY = 10;
-
-  async function mapLimit<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-    const results: R[] = [];
-    for (let i = 0; i < arr.length; i += limit) {
-      const batch = arr.slice(i, i + limit);
-      results.push(...await Promise.all(batch.map(fn)));
-    }
-    return results;
-  }
-
   const report: any = {
     batchId,
     subjectId,
     topics: [],
     lectures: {},
-    diagnostics: { totalTopics: 0, totalItems: 0, sourceLog: [] },
+    diagnostics: { totalTopics: 0, totalItems: 0, sourceLog: [], errorLog: [] },
   };
 
   // ---- Stage 1: Fetch topics ----
@@ -1170,6 +1275,7 @@ async function ultraSubjectContent(batchId: string, subjectId: string): Promise<
         report.diagnostics.sourceLog.push({ stage: "topics", source: result.base, count: items.length });
         break;
       }
+      report.diagnostics.errorLog.push({ stage: "topics", source: result.base, path, count: 0 });
     }
   }
 
@@ -1193,62 +1299,17 @@ async function ultraSubjectContent(batchId: string, subjectId: string): Promise<
   report.diagnostics.totalTopics = report.topics.length;
 
   // ---- Stage 2: Fetch ALL content types for each topic ----
-  const CONTENT_TYPES = [
-    { param: "videos", label: "lecture" },
-    { param: "notes", label: "note" },
-    { param: "DppNotes", label: "dpp_pdf" },
-    { param: "DppVideos", label: "dpp_video" },
-    { param: "exercises", label: "dpp_quiz" },
-  ];
-
-  await mapLimit(topics, MAX_CONCURRENCY, async (topic) => {
+  await runWithConcurrency(topics, 10, async (topic) => {
     const tid = topic._id || topic.id;
     if (!tid) return;
 
-    const fetchTasks = CONTENT_TYPES.map(async (ct) => {
-      const paths = [
-        `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=${ct.param}&tag=${tid}`,
-        `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=100&contentType=${ct.param}&tagId=${tid}`,
-        `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=${ct.param.toUpperCase()}&contentFilter=ALL&tagId=${tid}`,
-      ];
-
-      for (const path of paths) {
-        const result = await fetchFromProxies(path);
-        if (result && result.data) {
-          const items = extractItemsSmart(result.data);
-          if (items.length > 0) {
-            report.diagnostics.sourceLog.push({
-              stage: "content", topicId: tid, contentType: ct.param,
-              source: result.base, count: items.length,
-            });
-            return items.map((item: any) => ({ ...item, _topicId: tid, _contentType: ct.label }));
-          }
-        }
-      }
-      return [];
-    });
-
-    const quizPaths = [
-      `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${tid}&isSubjective=false&page=1`,
-      `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DPP_QUIZ&tag=${tid}`,
-    ];
-    const quizResult = await mapLimit(quizPaths, 1, async (qPath) => {
-      const result = await fetchFromProxies(qPath);
-      if (result && result.data) {
-        const items = extractItemsSmart(result.data);
-        if (items.length > 0) {
-          report.diagnostics.sourceLog.push({ stage: "dpp_quiz", topicId: tid, source: result.base, count: items.length });
-          return items.map((item: any) => ({ ...item, _topicId: tid, _contentType: "dpp_quiz" }));
-        }
-      }
-      return [];
-    }).then(results => results.flat());
-
-    const [lectures, notes, dppPdfs, dppVideos, exercises] = await Promise.all(fetchTasks);
-    const allItems = [...lectures, ...notes, ...dppPdfs, ...dppVideos, ...exercises, ...quizResult];
-
-    if (allItems.length > 0) {
-      report.lectures[`${subjectId}__${tid}`] = allItems;
+    const { items, log } = await fetchTopicContentItems(batchId, subjectId, tid);
+    for (const entry of log) {
+      if (entry.count && entry.count > 0) report.diagnostics.sourceLog.push(entry);
+      else report.diagnostics.errorLog.push(entry);
+    }
+    if (items.length > 0) {
+      report.lectures[`${subjectId}__${tid}`] = items;
     }
   });
 
