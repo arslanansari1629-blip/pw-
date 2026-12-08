@@ -889,15 +889,56 @@ const PROXY_HEADERS = {
 };
 
 /**
+ * Token-bucket rate limiter. The shared PW proxy throttles bursts hard, so
+ * every outbound fetch acquires a token first — this caps the request rate
+ * (~8/sec) and keeps the sweep from getting banned mid-flight.
+ */
+let _throttleTokens = 8;
+let _throttleLast = Date.now();
+const THROTTLE_RATE = 8; // tokens per second
+const THROTTLE_CAP = 8;  // max burst
+async function throttle(): Promise<void> {
+  for (;;) {
+    const now = Date.now();
+    const elapsed = (now - _throttleLast) / 1000;
+    if (elapsed > 0) {
+      _throttleTokens = Math.min(THROTTLE_CAP, _throttleTokens + elapsed * THROTTLE_RATE);
+      _throttleLast = now;
+    }
+    if (_throttleTokens >= 1) {
+      _throttleTokens -= 1;
+      return;
+    }
+    const waitMs = Math.ceil(((1 - _throttleTokens) / THROTTLE_RATE) * 1000) + 5;
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+}
+
+/** Fetch a single URL with a hard timeout so hung requests don't stall the sweep. */
+async function fetchWithTimeout(url: string, timeoutMs = 10000): Promise<Response | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { headers: PROXY_HEADERS, redirect: "follow", signal: ctrl.signal });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Fetch JSON from a proxy base + path, trying all bases SEQUENTIALLY.
  * First success wins. Sequential by design: the primary (PW) proxy is tried
  * alone first — firing both proxies concurrently doubles the request volume
  * and invites rate-limiting on the shared proxy.
+ * Every attempt is throttled and time-boxed.
  * Returns the first successful parsed JSON, or null if all fail.
  */
 async function fetchFromProxies(path: string): Promise<{ data: any; base: string } | null> {
   for (const base of PROXY_BASES) {
     try {
+      await throttle();
       let url: string;
       if (base.includes("aryavidya")) {
         const encoded = xorEncode(path);
@@ -905,13 +946,29 @@ async function fetchFromProxies(path: string): Promise<{ data: any; base: string
       } else {
         url = base + path;
       }
-      const res = await fetch(url, { headers: PROXY_HEADERS, redirect: "follow" });
-      if (!res.ok) continue;
+      const res = await fetchWithTimeout(url);
+      if (!res || !res.ok) continue;
       const text = await res.text();
       const json = JSON.parse(text);
       return { data: json, base };
     } catch {
       continue;
+    }
+  }
+  return null;
+}
+
+/** Fetch JSON with retries and exponential backoff (each attempt throttled). */
+async function fetchJsonWithRetry(
+  path: string,
+  attempts = 3,
+  baseWaitMs = 600
+): Promise<{ data: any; base: string } | null> {
+  for (let i = 0; i < attempts; i++) {
+    const result = await fetchFromProxies(path);
+    if (result && result.data) return result;
+    if (i < attempts - 1) {
+      await new Promise((r) => setTimeout(r, baseWaitMs * (i + 1)));
     }
   }
   return null;
@@ -1050,59 +1107,119 @@ async function runWithConcurrency<T, R>(arr: T[], limit: number, fn: (item: T) =
 }
 
 /**
+ * Classify a raw content item by its PW/AryaVidya fields.
+ * Used when a combined (all-content-types) response is classified.
+ */
+function classifyItem(item: any): string {
+  if (!item || typeof item !== "object") return "lecture";
+  if (item.type === "DPP_QUIZ" || item.dppQuizDetails ||
+      (Array.isArray(item.exerciseIds) && item.exerciseIds.length > 0)) return "dpp_quiz";
+  if (item.isDPPNotes === true) return "dpp_pdf";
+  if (item.isDPPVideos === true) return "dpp_video";
+  if (item.isVideoLecture === true) return "lecture";
+  if (Array.isArray(item.homeworkIds) && item.homeworkIds.length > 0) {
+    const note = String(item.homeworkIds[0]?.note ?? "").toLowerCase();
+    if (note.includes("dpp")) return "dpp_pdf";
+    return "note";
+  }
+  return "lecture";
+}
+
+/**
  * Shared: fetch ALL content types for ONE topic through every proxy/path.
+ *
+ * Strategy (minimizes request volume to avoid proxy throttling):
+ *   1. Try a COMBINED endpoint first (no contentType filter) — one request
+ *      returns all content types for the topic; items are classified from
+ *      raw fields (isVideoLecture / isDPPNotes / isDPPVideos / exerciseIds).
+ *   2. Only if the combined fetch yields nothing, fall back to per-content-
+ *      type endpoints (5 types) + DPP quiz, all with retries.
  * Returns the merged items plus a diagnostic log of successes AND failures.
  */
 async function fetchTopicContentItems(
   batchId: string, subjectId: string, topicId: string
 ): Promise<{ items: any[]; log: any[] }> {
-  const CONTENT_TYPES = [
-    { param: "videos", label: "lecture" },
-    { param: "notes", label: "note" },
-    { param: "DppNotes", label: "dpp_pdf" },
-    { param: "DppVideos", label: "dpp_video" },
-    { param: "exercises", label: "dpp_quiz" },
-  ];
   const log: any[] = [];
-  const pathsFor = (ct: string) => [
-    `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=${ct}&tag=${topicId}`,
-    `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=100&contentType=${ct}&tagId=${topicId}`,
-    `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=${ct.toUpperCase()}&contentFilter=ALL&tagId=${topicId}`,
+
+  // ---- Step 1: combined endpoint (all content types in one response) ----
+  const combinedPaths = [
+    `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=100&tag=${topicId}`,
+    `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=100&tagId=${topicId}`,
+    `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentFilter=ALL&tagId=${topicId}`,
   ];
-  const fetchTasks = CONTENT_TYPES.map(async (ct) => {
-    for (const path of pathsFor(ct.param)) {
-      const result = await fetchFromProxies(path);
-      if (result && result.data) {
-        const items = extractItemsSmart(result.data);
-        if (items.length > 0) {
-          log.push({ stage: "content", topicId, contentType: ct.param, source: result.base, count: items.length });
-          return items.map((item: any) => ({ ...item, _topicId: topicId, _contentType: ct.label }));
-        }
-        log.push({ stage: "content", topicId, contentType: ct.param, source: result.base, path, count: 0 });
-      }
-    }
-    log.push({ stage: "content", topicId, contentType: ct.param, error: "all_paths_empty" });
-    return [];
-  });
-  const quizPaths = [
-    `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1`,
-    `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DPP_QUIZ&tag=${topicId}`,
-  ];
-  const quizResult: any[] = [];
-  for (const qPath of quizPaths) {
-    const result = await fetchFromProxies(qPath);
+  const items: any[] = [];
+  let sawQuiz = false;
+  for (const path of combinedPaths) {
+    const result = await fetchJsonWithRetry(path, 1);
     if (result && result.data) {
-      const items = extractItemsSmart(result.data);
-      if (items.length > 0) {
-        log.push({ stage: "dpp_quiz", topicId, source: result.base, count: items.length });
-        quizResult.push(...items.map((item: any) => ({ ...item, _topicId: topicId, _contentType: "dpp_quiz" })));
+      const found = extractItemsSmart(result.data);
+      if (found.length > 0) {
+        log.push({ stage: "content_combined", topicId, source: result.base, count: found.length });
+        for (const it of found) {
+          const ct = classifyItem(it);
+          if (ct === "dpp_quiz") sawQuiz = true;
+          items.push({ ...it, _topicId: topicId, _contentType: ct });
+        }
         break;
       }
-      log.push({ stage: "dpp_quiz", topicId, source: result.base, path: qPath, count: 0 });
+      log.push({ stage: "content_combined", topicId, source: result.base, path, count: 0 });
     }
   }
-  const [lectures, notes, dppPdfs, dppVideos, exercises] = await Promise.all(fetchTasks);
-  const items = [...lectures, ...notes, ...dppPdfs, ...dppVideos, ...exercises, ...quizResult];
+
+  // ---- Step 2: per-content-type fallback (only if combined found nothing) ----
+  if (items.length === 0) {
+    const CONTENT_TYPES = [
+      { param: "videos", label: "lecture" },
+      { param: "notes", label: "note" },
+      { param: "DppNotes", label: "dpp_pdf" },
+      { param: "DppVideos", label: "dpp_video" },
+      { param: "exercises", label: "dpp_quiz" },
+    ];
+    const pathsFor = (ct: string) => [
+      `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=${ct}&tag=${topicId}`,
+      `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=100&contentType=${ct}&tagId=${topicId}`,
+      `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=${ct.toUpperCase()}&contentFilter=ALL&tagId=${topicId}`,
+    ];
+    const fetchTasks = CONTENT_TYPES.map(async (ct) => {
+      for (const path of pathsFor(ct.param)) {
+        const result = await fetchJsonWithRetry(path, 3);
+        if (result && result.data) {
+          const found = extractItemsSmart(result.data);
+          if (found.length > 0) {
+            log.push({ stage: "content", topicId, contentType: ct.param, source: result.base, count: found.length });
+            return found.map((it: any) => ({ ...it, _topicId: topicId, _contentType: ct.label }));
+          }
+          log.push({ stage: "content", topicId, contentType: ct.param, source: result.base, path, count: 0 });
+        }
+      }
+      log.push({ stage: "content", topicId, contentType: ct.param, error: "all_paths_empty" });
+      return [];
+    });
+    const [lectures, notes, dppPdfs, dppVideos, exercises] = await Promise.all(fetchTasks);
+    items.push(...lectures, ...notes, ...dppPdfs, ...dppVideos, ...exercises);
+    if (exercises.length > 0) sawQuiz = true;
+  }
+
+  // ---- Step 3: DPP quiz via test-service (only if not already fetched) ----
+  if (!sawQuiz) {
+    const quizPaths = [
+      `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1`,
+      `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DPP_QUIZ&tag=${topicId}`,
+    ];
+    for (const qPath of quizPaths) {
+      const result = await fetchJsonWithRetry(qPath, 2);
+      if (result && result.data) {
+        const found = extractItemsSmart(result.data);
+        if (found.length > 0) {
+          log.push({ stage: "dpp_quiz", topicId, source: result.base, count: found.length });
+          items.push(...found.map((it: any) => ({ ...it, _topicId: topicId, _contentType: "dpp_quiz" })));
+          break;
+        }
+        log.push({ stage: "dpp_quiz", topicId, source: result.base, path: qPath, count: 0 });
+      }
+    }
+  }
+
   return { items, log };
 }
 
@@ -1233,7 +1350,7 @@ async function ultraFullContent(batchId: string): Promise<Response> {
       const { items, log } = await fetchTopicContentItems(batchId, tr.subjectId, tid);
       for (const entry of log) {
         if (entry.count && entry.count > 0) report.diagnostics.sourceLog.push(entry);
-        else report.diagnostics.errorLog.push(entry);
+        else if (report.diagnostics.errorLog.length < 200) report.diagnostics.errorLog.push(entry);
       }
       if (items.length > 0) {
         report.lectures[`${tr.subjectId}__${tid}`] = items;
@@ -1306,7 +1423,7 @@ async function ultraSubjectContent(batchId: string, subjectId: string): Promise<
     const { items, log } = await fetchTopicContentItems(batchId, subjectId, tid);
     for (const entry of log) {
       if (entry.count && entry.count > 0) report.diagnostics.sourceLog.push(entry);
-      else report.diagnostics.errorLog.push(entry);
+      else if (report.diagnostics.errorLog.length < 200) report.diagnostics.errorLog.push(entry);
     }
     if (items.length > 0) {
       report.lectures[`${subjectId}__${tid}`] = items;
