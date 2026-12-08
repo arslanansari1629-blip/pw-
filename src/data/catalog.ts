@@ -12,7 +12,7 @@
 // ---------------------------------------------------------------------------
 
 export type Exam = "JEE" | "NEET" | "Foundation" | "Board" | "SSC" | "CUET";
-export type LectureType = "video" | "notes" | "dpp";
+export type LectureType = "video" | "notes" | "dpp" | "test";
 
 import { nexusBatches, type NexusBatch } from "./nexusBatches";
 import {
@@ -189,7 +189,7 @@ function mapApiLecture(l: ApiLecture): Lecture {
     id: l.id,
     title: l.title,
     duration: l.duration,
-    type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
+    type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : l.contentType === "test" ? "test" : "video",
     done: l.isDone,
     videoId: l.videoId,
     subjectId: l.subjectId,

@@ -10,11 +10,12 @@ const TYPE_LABEL: Record<string, string> = {
   video: "Video",
   notes: "Notes",
   dpp: "DPP",
+  test: "Quiz",
 };
 
 type LoadState = "loading" | "ready" | "error";
 type Tab = "subjects" | "khazana";
-type SearchType = "lectures" | "dpp" | "notes";
+type SearchType = "lectures" | "dpp" | "notes" | "quiz";
 type ContentTab = "chapters" | "extra" | "material" | "notes";
 
 // Subject icon mapping — returns a colored gradient + emoji-style label
@@ -93,7 +94,7 @@ export function BatchDetail() {
             id: l.id,
             title: l.title,
             duration: l.duration,
-            type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : "video",
+            type: l.contentType === "notes" ? "notes" : l.contentType === "dpp" ? "dpp" : l.contentType === "test" ? "test" : "video",
             done: l.isDone,
             videoId: l.videoId,
             subjectId: l.subjectId,
@@ -166,6 +167,7 @@ export function BatchDetail() {
           if (searchType === "lectures" && lec.type !== "video") return false;
           if (searchType === "dpp" && lec.type !== "dpp") return false;
           if (searchType === "notes" && lec.type !== "notes") return false;
+          if (searchType === "quiz" && lec.type !== "test") return false;
           if (searchQuery && !lec.title.toLowerCase().includes(searchQuery.toLowerCase())) return false;
           return true;
         })
@@ -271,6 +273,12 @@ export function BatchDetail() {
                   onClick={() => setSearchType("notes")}
                 >
                   Search for Notes
+                </button>
+                <button
+                  className={"av-searchbar__type" + (searchType === "quiz" ? " active" : "")}
+                  onClick={() => setSearchType("quiz")}
+                >
+                  Search for Quizzes
                 </button>
               </div>
               <div className="av-searchbar__input">

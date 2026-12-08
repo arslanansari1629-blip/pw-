@@ -214,32 +214,41 @@ function normalizeLecture(l: any, subjectId?: string, topicId?: string): ApiLect
   const findKeyOut = { findKey: "", name: "" };
   extractFindKey(l, findKeyOut);
 
+  // Check _contentType FIRST — the worker adds this field to every item.
   const ct = String(
-    d.contentType ?? d.content_type ?? d.type ?? l.type ?? d.lectureType ?? d.lecture_type ??
+    l._contentType ?? l.contentType ?? l.content_type ?? d.contentType ?? d.content_type ??
+    d.type ?? l.type ?? d.lectureType ?? d.lecture_type ??
     d.videoType ?? d.video_type ?? "LECTURE"
   ).toLowerCase();
   let type: ApiLecture["contentType"] = "video";
-  if (ct.includes("note") || ct === "pdf") type = "notes";
-  else if (ct.includes("dpp") || ct.includes("note")) type = "dpp";
-  else if (ct.includes("test") || ct.includes("exam") || ct.includes("quiz")) type = "test";
+  if (ct === "note" || ct === "notes" || ct === "pdf" || ct.includes("note") || ct === "pdf") type = "notes";
+  else if (ct.includes("dpp_pdf") || ct.includes("dpppdf") || ct === "dpp_note" || ct === "dpp_notes" || ct.includes("dpp")) type = "dpp";
+  else if (ct === "dpp_video" || ct.includes("dppvideo")) type = "dpp";
+  else if (ct === "dpp_quiz" || ct.includes("dppquiz") || ct === "test" || ct.includes("test") || ct.includes("exam") || ct.includes("quiz")) type = "test";
+  else if (ct === "lecture" || ct === "video" || ct.includes("video") || ct.includes("lecture")) type = "video";
 
-  // Prefer findKey as the video ID (AryaVidya's video ID format).
-  const videoId = String(
+  // Extract ID from any available field. Use findKey as priority (AryaVidya's video ID format).
+  const rawId =
     findKeyOut.findKey ||
     (d._id ?? d.id ?? d.lectureId ?? d.lecture_id ?? d.videoId ?? d.video_id ??
-      d.videoID ?? l._id ?? d.video?.id ?? d.childId ?? d.child_id ?? "")
-  );
+      d.videoID ?? l._id ?? l.id ?? d.video?.id ?? d.childId ?? d.child_id ??
+      d.homeworkId ?? d.homework_id ?? d.test?._id ?? d.test?.id ?? "");
+  // Generate a stable fallback ID so items without a native ID are not filtered out.
+  // Use content type + topic + index-derived hash for determinism.
+  const fallbackId = `${subjectId ?? "s"}__${topicId ?? "t"}__${ct}__${String(rawId || "").slice(0, 8) || "0"}`;
+  const videoId = String(rawId || fallbackId);
 
   return {
     id: videoId,
     title: String(
       (d.topic ?? findKeyOut.name) ||
       (d.title ?? d.name ?? d.lectureTitle ?? d.lecture_title ??
-        d.video_name ?? d.videoName ?? d.video?.name ?? d.video?.title ?? "Lecture")
+        d.video_name ?? d.videoName ?? d.video?.name ?? d.video?.title ??
+        d.test?.name ?? d.homework?.name ?? d.attachment?.name ?? "Lecture")
     ),
     duration: String(
       d.videoDetails?.duration ?? d.duration ?? d.time ?? d.durationText ?? d.duration_text ??
-      d.videoDuration ?? d.video?.duration ?? ""
+      d.videoDuration ?? d.video?.duration ?? d.test?.maxDuration ?? ""
     ),
     contentType: type,
     isDone: Boolean(d.isDone ?? d.done ?? d.completed ?? d.is_done ?? d.watched ?? false),
@@ -346,7 +355,7 @@ export async function fetchAryaVidyaBatchContent(
     if (raw.lectures && typeof raw.lectures === "object") {
       for (const [key, ls] of Object.entries(raw.lectures)) {
         if (Array.isArray(ls)) {
-          lectures[key] = ls.map((l: any) => normalizeLecture(l)).filter((l: ApiLecture) => l.id);
+          lectures[key] = ls.map((l: any) => normalizeLecture(l));
         }
       }
     }
@@ -383,7 +392,7 @@ export async function fetchAryaVidyaSubjectContent(
     if (raw.lectures && typeof raw.lectures === "object") {
       for (const [key, ls] of Object.entries(raw.lectures)) {
         if (Array.isArray(ls)) {
-          lectures[key] = ls.map((l: any) => normalizeLecture(l, subjectId)).filter((l: ApiLecture) => l.id);
+          lectures[key] = ls.map((l: any) => normalizeLecture(l, subjectId));
         }
       }
     }
