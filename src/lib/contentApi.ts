@@ -323,20 +323,19 @@ export async function fetchAryaVidyaBatchContent(
 ): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // Use the AryaVidya full content endpoint that fetches ALL content using
-  // the AryaVidya XOR gateway (batch details, topics, and lecture items).
+  // Use the ULTRA-ADVANCED multi-proxy full content endpoint that tries
+  // all available proxy sources for batch details, topics, and ALL lecture items.
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/aryavidya/full/${batchId}`, 30000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/ultra-full/${batchId}`, 30000);
     if (!raw || isEmptyResponse(raw)) {
-      // If AryaVidya gateway returns empty, fall back to PW proxy
-      console.warn("[AryaVidya] Full content returned empty, trying PW proxy fallback", raw?.error ?? "");
+      console.warn("[Ultra] Full content returned empty, trying PW proxy fallback");
       return await fetchPwFullContent(batchId);
     }
 
-    // The worker returns { subjects, topics, lectures, totalSubjects, ... }
+    // The worker returns { subjects, topics, lectures, diagnostics, ... }
     const rawSubjects: any[] = Array.isArray(raw.subjects) ? raw.subjects : [];
     if (rawSubjects.length === 0) {
-      console.warn("[AryaVidya] No subjects in full content response", raw?.error ?? "", raw?.errorDetail ?? "");
+      console.warn("[Ultra] No subjects in full content response", raw?.diagnostics?.sourceLog ?? "");
       return await fetchPwFullContent(batchId);
     }
 
@@ -416,8 +415,9 @@ async function fetchPwFullContent(
 
 /**
  * Fetch the full content tree (topics + lectures) for a single subject
- * from the AryaVidya XOR gateway. Fetches ALL content types:
+ * from the ULTRA-ADVANCED multi-proxy endpoint. Fetches ALL content types:
  * lectures (videos), notes, DPP PDFs, DPP videos, and DPP quizzes.
+ * Tries multiple proxy sources for every content type.
  * Returns null on failure.
  */
 export async function fetchAryaVidyaSubjectContent(
@@ -426,11 +426,11 @@ export async function fetchAryaVidyaSubjectContent(
 ): Promise<{ topics: ApiTopic[]; lectures: Record<string, ApiLecture[]> } | null> {
   if (!getLiveEnabled()) return null;
 
-  // Use the AryaVidya subject content endpoint that fetches topics + ALL
-  // content items (videos, notes, DPP PDFs, DPP quizzes, DPP videos)
-  // directly from the AryaVidya XOR gateway.
+  // Use the ULTRA-ADVANCED multi-proxy subject content endpoint that fetches
+  // topics + ALL content items (videos, notes, DPP PDFs, DPP quizzes, DPP videos)
+  // by trying all available proxy sources.
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_av-subject-content/${batchId}/${subjectId}`, 30000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/ultra-subject/${batchId}/${subjectId}`, 30000);
     if (!raw || isEmptyResponse(raw)) return null;
 
     const rawTopics: any[] = Array.isArray(raw.topics) ? raw.topics : [];

@@ -856,6 +856,417 @@ async function pwSubjectDiag(batchId: string, subjectId: string): Promise<Respon
   return corsResponse(200, JSON.stringify(diag, null, 2));
 }
 
+// ===========================================================================
+// ULTRA-ADVANCED MULTI-PROXY CONTENT ENGINE
+// ===========================================================================
+
+/**
+ * All known proxy bases for fetching PW/AryaVidya content.
+ * Each is tried in order until one returns data.
+ */
+const PROXY_BASES = [
+  PW_PROXY,                           // https://nexuslearnings.ai.studio/api/pw/radha — CONFIRMED WORKING
+  `${ARYAVIDYA_BASE}/arshya`,         // AryaVidya gateway (XOR encoded — needs special handling)
+];
+
+const PROXY_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+  "Accept": "application/json",
+  "Referer": "https://nexuslearnings.ai.studio/pw/",
+};
+
+/**
+ * Fetch JSON from a proxy base + path, trying all bases in order.
+ * Returns the first successful parsed JSON, or null if all fail.
+ */
+async function fetchFromProxies(path: string): Promise<{ data: any; base: string } | null> {
+  // For AryaVidya gateway, use XOR-encoded path
+  const tasks = PROXY_BASES.map(async (base) => {
+    try {
+      let url: string;
+      if (base.includes("aryavidya")) {
+        const encoded = xorEncode(path);
+        url = `${ARYAVIDYA_BASE}/arshya/index.php?type=contents&metaData=${encodeURIComponent(encoded)}`;
+      } else {
+        url = base + path;
+      }
+      const res = await fetch(url, { headers: PROXY_HEADERS, redirect: "follow" });
+      if (!res.ok) return null;
+      const text = await res.text();
+      const json = JSON.parse(text);
+      return { data: json, base };
+    } catch {
+      return null;
+    }
+  });
+
+  // Try sequentially — first success wins
+  for (const task of tasks) {
+    const result = await task;
+    if (result) return result;
+  }
+  return null;
+}
+
+/** Extract items array from any JSON response shape. */
+function extractItemsSmart(json: any): any[] {
+  if (!json) return [];
+  if (Array.isArray(json)) return json;
+  const candidates = [
+    json.data, json.list, json.contents, json.items,
+    json.lectures, json.schedules, json.topics, json.tests,
+    json.results, json.response, json.records,
+  ];
+  for (const c of candidates) {
+    if (Array.isArray(c)) return c;
+  }
+  // Deep search for first array
+  if (json.data && typeof json.data === "object") {
+    for (const v of Object.values(json.data)) {
+      if (Array.isArray(v)) return v;
+    }
+  }
+  return [];
+}
+
+/**
+ * ULTRA-ADVANCED: Fetch ALL content for ALL subjects in a batch.
+ * Tries multiple proxy sources for every content type.
+ * Returns subjects, topics, and ALL lecture items (videos, notes, DPP PDFs, DPP quizzes, DPP videos).
+ *
+ * Strategy:
+ *   1. Fetch batch details → subjects (try all proxies)
+ *   2. Fetch topics per subject (try all proxies)
+ *   3. For each topic, fetch ALL 5 content types concurrently (try all proxies)
+ *   4. Return fully populated content tree
+ */
+async function ultraFullContent(batchId: string): Promise<Response> {
+  const MAX_CONCURRENCY = 10;
+
+  async function mapLimit<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = [];
+    for (let i = 0; i < arr.length; i += limit) {
+      const batch = arr.slice(i, i + limit);
+      results.push(...await Promise.all(batch.map(fn)));
+    }
+    return results;
+  }
+
+  const report: any = {
+    batchId,
+    sources: [],
+    subjects: [],
+    topics: {},
+    lectures: {},
+    diagnostics: { totalSubjects: 0, totalTopics: 0, totalLectures: 0, sourceLog: [] },
+  };
+
+  // ---- Stage 1: Fetch batch details → subjects ----
+  // Try multiple endpoint patterns across all proxies
+  const batchDetailPaths = [
+    `/v3/batches/${batchId}/details`,
+    `/v1/batches/${batchId}/details`,
+    `/api/v3/batches/${batchId}/details`,
+  ];
+
+  let batchData: any = null;
+  for (const path of batchDetailPaths) {
+    const result = await fetchFromProxies(path);
+    if (result && result.data) {
+      const items = extractItemsSmart(result.data);
+      if (items.length > 0) {
+        batchData = items;
+        report.diagnostics.sourceLog.push({ stage: "batch_details", source: result.base, path, count: items.length });
+        break;
+      }
+    }
+  }
+
+  if (!batchData) {
+    report.diagnostics.sourceLog.push({ stage: "batch_details", error: "all_proxies_failed" });
+    return corsResponse(200, JSON.stringify(report));
+  }
+
+  // Normalize subjects
+  const subjects = batchData.map((s: any) => ({
+    id: String(s._id ?? s.id ?? s.subjectId ?? s.subject_id ?? s.sid ?? ""),
+    name: String(s.subject ?? s.name ?? s.subjectName ?? s.title ?? s.subject_name ?? "Unknown"),
+    icon: s.icon ?? s.image ?? s.subjectIcon ?? "",
+    lectureCount: s.lectureCount ?? s.lecture_count ?? s.videos ?? 0,
+    chapterCount: s.chapterCount ?? s.chapter_count ?? s.chapters ?? s.tagCount ?? 0,
+  })).filter((s: any) => s.id);
+
+  report.subjects = subjects;
+  report.diagnostics.totalSubjects = subjects.length;
+
+  if (subjects.length === 0) {
+    report.diagnostics.sourceLog.push({ stage: "subjects", error: "no_subjects_after_normalization" });
+    return corsResponse(200, JSON.stringify(report));
+  }
+
+  // ---- Stage 2: Fetch topics for ALL subjects in parallel ----
+  const topicResults = await mapLimit(subjects, MAX_CONCURRENCY, async (subj: any) => {
+    // Try multiple topic endpoint patterns
+    const topicPaths = [
+      `/v1/batches/${batchId}/subject/${subj.id}/topics?page=1&limit=50`,
+      `/v3/batches/${batchId}/subject/${subj.id}/topics?page=1&limit=50`,
+      `/api/v1/batches/${batchId}/subject/${subj.id}/topics?page=1&limit=50`,
+    ];
+
+    let topics: any[] = [];
+    for (const path of topicPaths) {
+      const result = await fetchFromProxies(path);
+      if (result && result.data) {
+        const items = extractItemsSmart(result.data);
+        if (items.length > 0) {
+          topics = items;
+          report.diagnostics.sourceLog.push({ stage: "topics", subjectId: subj.id, source: result.base, count: items.length });
+          break;
+        }
+      }
+    }
+
+    // Normalize topics
+    const normalizedTopics = topics.map((t: any, i: number) => ({
+      id: String(t._id ?? t.id ?? t.topicId ?? t.topic_id ?? t.tid ?? t.chapterId ?? `${subj.id}-t${i}`),
+      name: String(t.name ?? t.title ?? t.topicName ?? t.chapterName ?? `Chapter ${i + 1}`),
+      displayOrder: t.displayOrder ?? t.order ?? t.index ?? t.sort ?? i,
+      order: t.displayOrder ?? t.order ?? t.index ?? t.sort ?? i,
+      videos: t.videos ?? t.videoCount ?? 0,
+      exercises: t.exercises ?? t.exerciseCount ?? 0,
+      notes: t.notes ?? t.noteCount ?? 0,
+      slug: t.slug,
+    }));
+
+    return { subjectId: subj.id, topics: normalizedTopics };
+  });
+
+  const topicsMap: Record<string, any[]> = {};
+  for (const tr of topicResults) {
+    if (tr.topics.length > 0) topicsMap[tr.subjectId] = tr.topics;
+  }
+  report.topics = topicsMap;
+  report.diagnostics.totalTopics = Object.values(topicsMap).reduce((a, t) => a + t.length, 0);
+
+  // ---- Stage 3: Fetch ALL content types for ALL topics ----
+  // Content type definitions: (contentType param, _contentType label)
+  const CONTENT_TYPES = [
+    { param: "videos", label: "lecture", ctClass: "lecture" },
+    { param: "notes", label: "note", ctClass: "note" },
+    { param: "DppNotes", label: "dpp_pdf", ctClass: "dpp" },
+    { param: "DppVideos", label: "dpp_video", ctClass: "dpp" },
+    { param: "exercises", label: "dpp_quiz", ctClass: "test" },
+  ];
+
+  await mapLimit(topicResults, MAX_CONCURRENCY, async (tr) => {
+    await mapLimit(tr.topics, MAX_CONCURRENCY, async (t) => {
+      const tid = t.id;
+      if (!tid) return;
+
+      // Fetch ALL content types concurrently
+      const fetchTasks = CONTENT_TYPES.map(async (ct) => {
+        // Build multiple endpoint paths for this content type
+        const paths = [
+          `/v2/batches/${batchId}/subject/${tr.subjectId}/contents?page=1&contentType=${ct.param}&tag=${tid}`,
+          `/v1/batches/${batchId}/subject/${tr.subjectId}/contents?page=1&limit=100&contentType=${ct.param}&tagId=${tid}`,
+          `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${tr.subjectId}/contents?skip=0&limit=100&contentType=${ct.param.toUpperCase()}&contentFilter=ALL&tagId=${tid}`,
+        ];
+
+        for (const path of paths) {
+          const result = await fetchFromProxies(path);
+          if (result && result.data) {
+            const items = extractItemsSmart(result.data);
+            if (items.length > 0) {
+              report.diagnostics.sourceLog.push({
+                stage: "content", subjectId: tr.subjectId, topicId: tid,
+                contentType: ct.param, source: result.base, count: items.length,
+              });
+              return items.map((item: any) => ({ ...item, _topicId: tid, _contentType: ct.label }));
+            }
+          }
+        }
+        return [];
+      });
+
+      // Also try DPP quiz via test-service
+      const quizPaths = [
+        `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${tr.subjectId}&chapterId=${tid}&isSubjective=false&page=1`,
+        `/v2/batches/${batchId}/subject/${tr.subjectId}/contents?page=1&contentType=DPP_QUIZ&tag=${tid}`,
+      ];
+
+      const quizResult = await mapLimit(quizPaths, 1, async (qPath) => {
+        const result = await fetchFromProxies(qPath);
+        if (result && result.data) {
+          const items = extractItemsSmart(result.data);
+          if (items.length > 0) {
+            report.diagnostics.sourceLog.push({
+              stage: "dpp_quiz", subjectId: tr.subjectId, topicId: tid,
+              source: result.base, count: items.length,
+            });
+            return items.map((item: any) => ({ ...item, _topicId: tid, _contentType: "dpp_quiz" }));
+          }
+        }
+        return [];
+      }).then(results => results.flat());
+
+      const [lectures, notes, dppPdfs, dppVideos, exercises] = await Promise.all(fetchTasks);
+      const allItems = [
+        ...lectures,
+        ...notes,
+        ...dppPdfs,
+        ...dppVideos,
+        ...exercises,
+        ...quizResult,
+      ];
+
+      if (allItems.length > 0) {
+        report.lectures[`${tr.subjectId}__${tid}`] = allItems;
+      }
+    });
+  });
+
+  report.diagnostics.totalLectures = (Object.values(report.lectures) as any[][]).reduce((sum: number, arr: any[]) => sum + (arr?.length ?? 0), 0);
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
+/**
+ * ULTRA-ADVANCED: Fetch ALL content for a single subject.
+ * Tries multiple proxy sources for every content type.
+ */
+async function ultraSubjectContent(batchId: string, subjectId: string): Promise<Response> {
+  const MAX_CONCURRENCY = 10;
+
+  async function mapLimit<T, R>(arr: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = [];
+    for (let i = 0; i < arr.length; i += limit) {
+      const batch = arr.slice(i, i + limit);
+      results.push(...await Promise.all(batch.map(fn)));
+    }
+    return results;
+  }
+
+  const report: any = {
+    batchId,
+    subjectId,
+    topics: [],
+    lectures: {},
+    diagnostics: { totalTopics: 0, totalItems: 0, sourceLog: [] },
+  };
+
+  // ---- Stage 1: Fetch topics ----
+  const topicPaths = [
+    `/v1/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50`,
+    `/v3/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50`,
+  ];
+
+  let topics: any[] = [];
+  for (const path of topicPaths) {
+    const result = await fetchFromProxies(path);
+    if (result && result.data) {
+      const items = extractItemsSmart(result.data);
+      if (items.length > 0) {
+        topics = items;
+        report.diagnostics.sourceLog.push({ stage: "topics", source: result.base, count: items.length });
+        break;
+      }
+    }
+  }
+
+  if (topics.length === 0) {
+    report.diagnostics.sourceLog.push({ stage: "topics", error: "all_proxies_failed" });
+    return corsResponse(200, JSON.stringify(report));
+  }
+
+  report.topics = topics.map((t: any, idx: number) => ({
+    _id: t._id || t.id,
+    id: t._id || t.id,
+    name: t.name,
+    type: t.type,
+    displayOrder: t.displayOrder ?? idx + 1,
+    order: t.displayOrder ?? idx + 1,
+    videos: t.videos ?? 0,
+    exercises: t.exercises ?? 0,
+    notes: t.notes ?? 0,
+    slug: t.slug,
+  }));
+  report.diagnostics.totalTopics = report.topics.length;
+
+  // ---- Stage 2: Fetch ALL content types for each topic ----
+  const CONTENT_TYPES = [
+    { param: "videos", label: "lecture" },
+    { param: "notes", label: "note" },
+    { param: "DppNotes", label: "dpp_pdf" },
+    { param: "DppVideos", label: "dpp_video" },
+    { param: "exercises", label: "dpp_quiz" },
+  ];
+
+  await mapLimit(topics, MAX_CONCURRENCY, async (topic) => {
+    const tid = topic._id || topic.id;
+    if (!tid) return;
+
+    const fetchTasks = CONTENT_TYPES.map(async (ct) => {
+      const paths = [
+        `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=${ct.param}&tag=${tid}`,
+        `/v1/batches/${batchId}/subject/${subjectId}/contents?page=1&limit=100&contentType=${ct.param}&tagId=${tid}`,
+        `/batch-service/v3/batch-subject-schedules/${batchId}/subject/${subjectId}/contents?skip=0&limit=100&contentType=${ct.param.toUpperCase()}&contentFilter=ALL&tagId=${tid}`,
+      ];
+
+      for (const path of paths) {
+        const result = await fetchFromProxies(path);
+        if (result && result.data) {
+          const items = extractItemsSmart(result.data);
+          if (items.length > 0) {
+            report.diagnostics.sourceLog.push({
+              stage: "content", topicId: tid, contentType: ct.param,
+              source: result.base, count: items.length,
+            });
+            return items.map((item: any) => ({ ...item, _topicId: tid, _contentType: ct.label }));
+          }
+        }
+      }
+      return [];
+    });
+
+    const quizPaths = [
+      `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${tid}&isSubjective=false&page=1`,
+      `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=DPP_QUIZ&tag=${tid}`,
+    ];
+    const quizResult = await mapLimit(quizPaths, 1, async (qPath) => {
+      const result = await fetchFromProxies(qPath);
+      if (result && result.data) {
+        const items = extractItemsSmart(result.data);
+        if (items.length > 0) {
+          report.diagnostics.sourceLog.push({ stage: "dpp_quiz", topicId: tid, source: result.base, count: items.length });
+          return items.map((item: any) => ({ ...item, _topicId: tid, _contentType: "dpp_quiz" }));
+        }
+      }
+      return [];
+    }).then(results => results.flat());
+
+    const [lectures, notes, dppPdfs, dppVideos, exercises] = await Promise.all(fetchTasks);
+    const allItems = [...lectures, ...notes, ...dppPdfs, ...dppVideos, ...exercises, ...quizResult];
+
+    if (allItems.length > 0) {
+      report.lectures[`${subjectId}__${tid}`] = allItems;
+    }
+  });
+
+  report.diagnostics.totalItems = (Object.values(report.lectures) as any[][]).reduce((sum: number, arr: any[]) => sum + (arr?.length ?? 0), 0);
+  report.diagnostics.perTopic = report.topics.map((t: any) => {
+    const tid = t._id || t.id;
+    const items = report.lectures[`${subjectId}__${tid}`] ?? [];
+    const counts: Record<string, number> = {};
+    for (const item of items) {
+      const ct = item._contentType ?? "unknown";
+      counts[ct] = (counts[ct] ?? 0) + 1;
+    }
+    return { topicId: tid, name: t.name, totalItems: items.length, counts };
+  });
+
+  return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
 /**
  * Ultra-advanced catch-all gateway proxy.
  * Forward ANY /api/aryavidya/gw/* path to the AryaVidya XOR gateway.
@@ -2648,6 +3059,27 @@ export default {
       const bid = url.pathname.split("/").pop()!;
       try { return await pwFullContent(bid); }
       catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_full_content_failed", message: err?.message ?? "failed" })); }
+    }
+
+    // --- ULTRA-ADVANCED: Multi-proxy full content for a batch ---
+    // Format: /api/aryavidya/ultra-full/{batchId}
+    if (url.pathname.startsWith("/api/aryavidya/ultra-full/")) {
+      const bid = url.pathname.split("/").pop()!;
+      try { return await ultraFullContent(bid); }
+      catch (err: any) { return corsResponse(502, JSON.stringify({ error: "ultra_full_content_failed", message: err?.message ?? "failed" })); }
+    }
+
+    // --- ULTRA-ADVANCED: Multi-proxy subject content ---
+    // Format: /api/aryavidya/ultra-subject/{batchId}/{subjectId}
+    if (url.pathname.startsWith("/api/aryavidya/ultra-subject/")) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      const bid = parts[3];
+      const sid = parts[4];
+      if (bid && sid) {
+        try { return await ultraSubjectContent(bid, sid); }
+        catch (err: any) { return corsResponse(502, JSON.stringify({ error: "ultra_subject_content_failed", message: err?.message ?? "failed" })); }
+      }
+      return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/ultra-subject/{batchId}/{subjectId}" }));
     }
 
     // --- PW subject content: fetch ALL lecture items for a subject ---
