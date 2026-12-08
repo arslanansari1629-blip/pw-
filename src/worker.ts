@@ -432,18 +432,6 @@ async function pwFullContent(batchId: string): Promise<Response> {
     } catch { return []; }
   }
 
-  // Fetch DPP quiz for a topic
-  async function fetchDppQuiz(subjectId: string, topicId: string): Promise<any[]> {
-    const path = `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${topicId}&isSubjective=false&page=1`;
-    try {
-      const res = await fetch(PW_PROXY + path, { headers, redirect: "follow" });
-      if (!res.ok) return [];
-      const text = await res.text();
-      const json = JSON.parse(text);
-      return extractItems(json);
-    } catch { return []; }
-  }
-
   // Step 1: Fetch batch details from PenPencil
   let subjects: any[] = [];
   let batchName = "";
@@ -472,7 +460,19 @@ async function pwFullContent(batchId: string): Promise<Response> {
   // Step 2: For each subject, fetch topics and lecture items
   await mapLimit(subjects, MAX_CONCURRENCY, async (subject) => {
     const sid = subject._id || subject.id;
+    const sName = subject.subject || subject.name;
     if (!sid) return;
+
+    // Add subject to report (REQUIRED — content API checks for non-empty subjects)
+    report.subjects.push({
+      _id: sid,
+      id: sid,
+      subject: sName,
+      name: sName,
+      lectureCount: subject.lectureCount ?? 0,
+      chapterCount: subject.tagCount ?? subject.chapterCount ?? 0,
+      tagCount: subject.tagCount ?? 0,
+    });
 
     // Fetch topics for this subject from PenPencil
     let topics: any[] = [];
@@ -484,13 +484,14 @@ async function pwFullContent(batchId: string): Promise<Response> {
       }
     } catch {}
 
-    // Filter out material-only topics (Handwritten Notes, Practice Sheet) — keep chapters
-    // But keep all topics so we can show notes/materials too
+    // Store topics in report
     report.topics[sid] = topics.map((t: any, idx: number) => ({
       _id: t._id || t.id,
+      id: t._id || t.id,
       name: t.name,
       type: t.type,
       displayOrder: t.displayOrder ?? idx + 1,
+      order: t.displayOrder ?? idx + 1,
       videos: t.videos ?? 0,
       exercises: t.exercises ?? 0,
       notes: t.notes ?? 0,
@@ -504,19 +505,14 @@ async function pwFullContent(batchId: string): Promise<Response> {
       const tName = topic.name;
       if (!tid) return;
 
+      // Fetch only videos and notes to avoid timeout (most important content)
       const lectures = await fetchTopicItems(sid, "videos", tid);
       const notes = await fetchTopicItems(sid, "notes", tid);
-      const dppPdfs = await fetchTopicItems(sid, "DppNotes", tid);
-      const dppVideos = await fetchTopicItems(sid, "DppVideos", tid);
-      const dppQuiz = await fetchDppQuiz(sid, tid);
 
       // Flatten all items into lectures list
       const allItems = [
         ...lectures.map((l: any) => ({ ...l, _topicId: tid, _topicName: tName, _contentType: "lecture" })),
         ...notes.map((n: any) => ({ ...n, _topicId: tid, _topicName: tName, _contentType: "note" })),
-        ...dppPdfs.map((d: any) => ({ ...d, _topicId: tid, _topicName: tName, _contentType: "dpp_pdf" })),
-        ...dppVideos.map((v: any) => ({ ...v, _topicId: tid, _topicName: tName, _contentType: "dpp_video" })),
-        ...dppQuiz.map((q: any) => ({ ...q, _topicId: tid, _topicName: tName, _contentType: "dpp_quiz" })),
       ];
 
       if (allItems.length > 0) {
