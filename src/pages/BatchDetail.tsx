@@ -47,6 +47,7 @@ export function BatchDetail() {
   const [khazana, setKhazana] = useState<ApiKhazanaItem[]>([]);
   const [khazanaLoading, setKhazanaLoading] = useState(false);
   const [subjectLectures, setSubjectLectures] = useState<Record<string, Record<string, import("../data/catalog").Lecture[]>>>({});
+  const [subjectContentError, setSubjectContentError] = useState<string>("");
   const [subjectLecturesLoading, setSubjectLecturesLoading] = useState(false);
 
   // Fetch batch content on mount / when id changes.
@@ -84,6 +85,7 @@ export function BatchDetail() {
     if (subjectLectures[selectedSubject]) return;
     let cancelled = false;
     setSubjectLecturesLoading(true);
+    setSubjectContentError("");
     fetchAryaVidyaSubjectContent(id, selectedSubject)
       .then((content) => {
         if (!cancelled || !content) return;
@@ -110,9 +112,15 @@ export function BatchDetail() {
             isLive: l.isLive,
           }));
         }
+        console.log("[PW] Subject content loaded:", selectedSubject, "topics:", content.topics.length, "lectureKeys:", Object.keys(content.lectures).length, "totalItems:", Object.values(content.lectures).reduce((s: number, a: any[]) => s + a.length, 0));
         setSubjectLectures((prev) => ({ ...prev, [selectedSubject]: mapped as Record<string, import("../data/catalog").Lecture[]> }));
       })
-      .catch(() => {})
+      .catch((err: any) => {
+        if (!cancelled) {
+          console.error("[PW] Subject content fetch failed:", err?.message ?? err);
+          setSubjectContentError(err?.message ?? "Failed to load subject content");
+        }
+      })
       .finally(() => {
         if (!cancelled) setSubjectLecturesLoading(false);
       });
@@ -328,6 +336,9 @@ export function BatchDetail() {
                   </span>
                   {subjectLecturesLoading && (
                     <span className="av-loading-inline">Loading subject content…</span>
+                  )}
+                  {subjectContentError && (
+                    <span className="av-error-inline">⚠ {subjectContentError}</span>
                   )}
                 </div>
 

@@ -592,7 +592,89 @@ async function pwSubjectContent(batchId: string, subjectId: string): Promise<Res
     }
   });
 
+  // Diagnostics: track what the PW proxy returned
+  report.diagnostics = {
+    totalTopics: topics.length,
+    topicsWithContent: Object.keys(report.lectures).length,
+    totalItems: (Object.values(report.lectures) as any[][]).reduce((sum: number, arr: any[]) => sum + (arr?.length ?? 0), 0),
+  };
+
   return corsResponse(200, JSON.stringify(report, null, 2));
+}
+
+/**
+ * Diagnostic: fetch raw PW proxy response for the first topic of a subject.
+ * Returns the exact JSON the PW proxy returns so we can verify the data shape.
+ * Format: /api/aryavidya/_pw-subject-diag/{batchId}/{subjectId}
+ */
+async function pwSubjectDiag(batchId: string, subjectId: string): Promise<Response> {
+  const PP = "https://api.penpencil.co";
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile",
+    "Accept": "application/json",
+    "Referer": "https://nexuslearnings.ai.studio/pw/",
+  };
+
+  // Fetch topics
+  let topics: any[] = [];
+  try {
+    const res = await fetch(`${PP}/v1/batches/${batchId}/subject/${subjectId}/topics?page=1&limit=50`, { headers, redirect: "follow" });
+    if (res.ok) {
+      const json = await res.json();
+      topics = json.data ?? json.topics ?? [];
+    }
+  } catch {}
+
+  if (topics.length === 0) {
+    return corsResponse(200, JSON.stringify({ error: "No topics found", batchId, subjectId }, null, 2));
+  }
+
+  const firstTopic = topics[0];
+  const tid = firstTopic._id || firstTopic.id;
+  const diag: any = {
+    batchId,
+    subjectId,
+    topicId: tid,
+    topicName: firstTopic.name,
+    endpoints: {},
+  };
+
+  // Test each content type endpoint
+  const contentTypes = ["videos", "notes", "DppNotes", "DppVideos"];
+  for (const ct of contentTypes) {
+    const path = `/v2/batches/${batchId}/subject/${subjectId}/contents?page=1&contentType=${ct}&tag=${tid}`;
+    try {
+      const res = await fetch(PW_PROXY + path, { headers, redirect: "follow" });
+      const text = await res.text();
+      let parsed: any = text;
+      try { parsed = JSON.parse(text); } catch {}
+      diag.endpoints[ct] = {
+        status: res.status,
+        ok: res.ok,
+        rawPreview: typeof parsed === "object" ? JSON.stringify(parsed).slice(0, 2000) : String(parsed).slice(0, 2000),
+      };
+    } catch (err: any) {
+      diag.endpoints[ct] = { error: err?.message ?? "fetch_failed" };
+    }
+  }
+
+  // Test DPP quiz endpoint
+  const quizPath = `/test-service/tests/dpp?batchId=${batchId}&batchSubjectId=${subjectId}&chapterId=${tid}&isSubjective=false&page=1`;
+  try {
+    const res = await fetch(PW_PROXY + quizPath, { headers, redirect: "follow" });
+    const text = await res.text();
+    let parsed: any = text;
+    try { parsed = JSON.parse(text); } catch {}
+    diag.endpoints["dpp_quiz"] = {
+      status: res.status,
+      ok: res.ok,
+      rawPreview: typeof parsed === "object" ? JSON.stringify(parsed).slice(0, 2000) : String(parsed).slice(0, 2000),
+    };
+  } catch (err: any) {
+    diag.endpoints["dpp_quiz"] = { error: err?.message ?? "fetch_failed" };
+  }
+
+  return corsResponse(200, JSON.stringify(diag, null, 2));
 }
 
 /**
@@ -2401,6 +2483,19 @@ export default {
         catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_subject_content_failed", message: err?.message ?? "failed" })); }
       }
       return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-subject-content/{batchId}/{subjectId}" }));
+    }
+
+    // --- PW subject content diagnostic: show raw PW proxy responses ---
+    // Format: /api/aryavidya/_pw-subject-diag/{batchId}/{subjectId}
+    if (url.pathname.startsWith("/api/aryavidya/_pw-subject-diag/")) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      const bid = parts[3];
+      const sid = parts[4];
+      if (bid && sid) {
+        try { return await pwSubjectDiag(bid, sid); }
+        catch (err: any) { return corsResponse(502, JSON.stringify({ error: "pw_subject_diag_failed", message: err?.message ?? "failed" })); }
+      }
+      return corsResponse(400, JSON.stringify({ error: "invalid_path", format: "/api/aryavidya/_pw-subject-diag/{batchId}/{subjectId}" }));
     }
 
     // --- PW topic content diagnostic: test each endpoint URL individually ---

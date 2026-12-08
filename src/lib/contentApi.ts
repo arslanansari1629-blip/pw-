@@ -222,9 +222,9 @@ function normalizeLecture(l: any, subjectId?: string, topicId?: string): ApiLect
   ).toLowerCase();
   let type: ApiLecture["contentType"] = "video";
   if (ct === "note" || ct === "notes" || ct === "pdf" || ct.includes("note") || ct === "pdf") type = "notes";
-  else if (ct.includes("dpp_pdf") || ct.includes("dpppdf") || ct === "dpp_note" || ct === "dpp_notes" || ct.includes("dpp")) type = "dpp";
-  else if (ct === "dpp_video" || ct.includes("dppvideo")) type = "dpp";
   else if (ct === "dpp_quiz" || ct.includes("dppquiz") || ct === "test" || ct.includes("test") || ct.includes("exam") || ct.includes("quiz")) type = "test";
+  else if (ct === "dpp_video" || ct.includes("dppvideo")) type = "dpp";
+  else if (ct.includes("dpp_pdf") || ct.includes("dpppdf") || ct === "dpp_note" || ct === "dpp_notes" || ct.includes("dpp")) type = "dpp";
   else if (ct === "lecture" || ct === "video" || ct.includes("video") || ct.includes("lecture")) type = "video";
 
   // Extract ID from any available field. Use findKey as priority (AryaVidya's video ID format).
@@ -380,7 +380,7 @@ export async function fetchAryaVidyaSubjectContent(
   // Use the PW subject content endpoint that fetches topics + ALL lecture
   // items (videos, notes, DPP PDFs, DPP quizzes, DPP videos) for a subject.
   try {
-    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-subject-content/${batchId}/${subjectId}`, 20000);
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-subject-content/${batchId}/${subjectId}`, 30000);
     if (!raw || isEmptyResponse(raw)) return null;
 
     const rawTopics: any[] = Array.isArray(raw.topics) ? raw.topics : [];
