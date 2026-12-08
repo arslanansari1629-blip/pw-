@@ -327,16 +327,25 @@ export async function fetchAryaVidyaBatchContent(
   // the AryaVidya XOR gateway (batch details, topics, and lecture items).
   try {
     const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/aryavidya/full/${batchId}`, 30000);
-    if (!raw || isEmptyResponse(raw)) return null;
+    if (!raw || isEmptyResponse(raw)) {
+      // If AryaVidya gateway returns empty, fall back to PW proxy
+      console.warn("[AryaVidya] Full content returned empty, trying PW proxy fallback", raw?.error ?? "");
+      return await fetchPwFullContent(batchId);
+    }
 
     // The worker returns { subjects, topics, lectures, totalSubjects, ... }
     const rawSubjects: any[] = Array.isArray(raw.subjects) ? raw.subjects : [];
-    if (rawSubjects.length === 0) return null;
+    if (rawSubjects.length === 0) {
+      console.warn("[AryaVidya] No subjects in full content response", raw?.error ?? "", raw?.errorDetail ?? "");
+      return await fetchPwFullContent(batchId);
+    }
 
     const subjects: ApiSubject[] = rawSubjects
       .map((s) => normalizeSubject(s))
       .filter((s) => s.id);
-    if (subjects.length === 0) return null;
+    if (subjects.length === 0) {
+      return await fetchPwFullContent(batchId);
+    }
 
     const topics: Record<string, ApiTopic[]> = {};
     const lectures: Record<string, ApiLecture[]> = {};
@@ -351,6 +360,46 @@ export async function fetchAryaVidyaBatchContent(
     }
 
     // Map worker's lectures map to ApiLecture[]
+    if (raw.lectures && typeof raw.lectures === "object") {
+      for (const [key, ls] of Object.entries(raw.lectures)) {
+        if (Array.isArray(ls)) {
+          lectures[key] = ls.map((l: any) => normalizeLecture(l));
+        }
+      }
+    }
+
+    return { subjects, topics, lectures };
+  } catch (err: any) {
+    console.warn("[AryaVidya] Full content fetch failed:", err?.message ?? err);
+    return await fetchPwFullContent(batchId);
+  }
+}
+
+/** Fallback: fetch batch content via the PW proxy. */
+async function fetchPwFullContent(
+  batchId: string
+): Promise<{ subjects: ApiSubject[]; topics: Record<string, ApiTopic[]>; lectures: Record<string, ApiLecture[]> } | null> {
+  try {
+    const raw = await fetchJson<any>(`${ARYAVIDYA_API_BASE}/_pw-full/${batchId}`, 30000);
+    if (!raw || isEmptyResponse(raw)) return null;
+
+    const rawSubjects: any[] = Array.isArray(raw.subjects) ? raw.subjects : [];
+    if (rawSubjects.length === 0) return null;
+
+    const subjects: ApiSubject[] = rawSubjects.map((s) => normalizeSubject(s)).filter((s) => s.id);
+    if (subjects.length === 0) return null;
+
+    const topics: Record<string, ApiTopic[]> = {};
+    const lectures: Record<string, ApiLecture[]> = {};
+
+    if (raw.topics && typeof raw.topics === "object") {
+      for (const [sid, ts] of Object.entries(raw.topics)) {
+        if (Array.isArray(ts)) {
+          topics[sid] = ts.map((t: any, i: number) => normalizeTopic(t, i, sid));
+        }
+      }
+    }
+
     if (raw.lectures && typeof raw.lectures === "object") {
       for (const [key, ls] of Object.entries(raw.lectures)) {
         if (Array.isArray(ls)) {

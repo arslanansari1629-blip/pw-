@@ -255,13 +255,23 @@ async function aryavidyaFullContent(batchId: string): Promise<Response> {
     let batchData: any;
     try {
       batchData = await aryavidyaGatewayGet(`/v3/batches/${batchId}/details`);
-    } catch {
-      return corsResponse(200, JSON.stringify({ subjects: [], topics: {}, lectures: {}, error: "batch_details_failed" }));
+    } catch (err: any) {
+      return corsResponse(200, JSON.stringify({
+        subjects: [], topics: {}, lectures: {},
+        error: "batch_details_failed",
+        errorDetail: err?.message ?? "unknown",
+        gatewayUrl: `${ARYAVIDYA_BASE}/arshya/index.php?type=contents&metaData=...`,
+      }));
     }
 
     const subjects = extractArray(batchData, ["subjects", "list", "data", "items"]);
     if (subjects.length === 0) {
-      return corsResponse(200, JSON.stringify({ subjects: [], topics: {}, lectures: {}, error: "no_subjects" }));
+      return corsResponse(200, JSON.stringify({
+        subjects: [], topics: {}, lectures: {},
+        error: "no_subjects",
+        batchDataSample: JSON.stringify(batchData).slice(0, 1000),
+        batchDataKeys: Object.keys(batchData ?? {}),
+      }));
     }
 
     // Normalize subjects
