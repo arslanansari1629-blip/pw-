@@ -92,6 +92,13 @@ export function Watch() {
       return;
     }
 
+    // Prefer the samfygros public player (s3-cdn.samfygros.com/play.php) —
+    // it handles the DRM/challenge chain for PW lectures.
+    if (current.lec.sammy_play) {
+      setPlayerMode({ kind: "iframe", url: current.lec.sammy_play, label: "samfygros player" });
+      return;
+    }
+
     // If we already have a direct video_url, use it as a native stream.
     if (current.lec.video_url) {
       const proxiedUrl = buildAryaVidyaStreamUrl(current.lec.video_url);

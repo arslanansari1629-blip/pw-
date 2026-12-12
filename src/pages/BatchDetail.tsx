@@ -110,6 +110,7 @@ export function BatchDetail() {
             lecture_type: l.lecture_type,
             urlType: l.urlType,
             isLive: l.isLive,
+            sammy_play: l.sammy_play,
           }));
         }
         console.log("[PW] Subject content loaded:", selectedSubject, "topics:", content.topics.length, "lectureKeys:", Object.keys(content.lectures).length, "totalItems:", Object.values(content.lectures).reduce((s: number, a: any[]) => s + a.length, 0));

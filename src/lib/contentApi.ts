@@ -93,6 +93,8 @@ export interface ApiLecture {
   is_live?: boolean;
   schedule_id?: string;
   findKey?: string;
+  // samfygros public-player deep link (s3-cdn.samfygros.com/play.php)
+  sammy_play?: string;
 }
 
 // ---- Fetch helpers -------------------------------------------------------
@@ -279,6 +281,7 @@ function normalizeLecture(l: any, subjectId?: string, topicId?: string): ApiLect
     is_live: d.is_live ?? d.isLive ?? false,
     schedule_id: d._id ?? l._id ?? d.scheduleId ?? d.schedule_id ?? undefined,
     findKey: findKeyOut.findKey || undefined,
+    sammy_play: d._sammyPlay ?? d.sammy_play ?? undefined,
   };
 }
 

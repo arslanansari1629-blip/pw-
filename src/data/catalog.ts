@@ -57,6 +57,8 @@ export interface Lecture {
   subject?: string;
   // AryaVidya fields
   findKey?: string;
+  // samfygros public-player deep link
+  sammy_play?: string;
   poster?: string;
   is_live?: boolean;
   schedule_id?: string;
@@ -212,6 +214,7 @@ function mapApiLecture(l: ApiLecture): Lecture {
     video_img: l.video_img,
     video_type: l.video_type,
     play_type: l.play_type,
+    sammy_play: l.sammy_play,
   };
 }
 
